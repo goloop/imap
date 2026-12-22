@@ -45,6 +45,7 @@ type predicate func(*searchRecord) bool
 type query struct {
 	rest  []token
 	view  *View
+	rev2  bool
 	count int
 }
 
@@ -112,6 +113,9 @@ func (q *query) key(depth int) (predicate, error) {
 		return test, nil
 	}
 	key := arg.upper()
+	if q.rev2 && (key == "OLD" || key == "NEW" || key == "RECENT") {
+		return nil, ErrSyntax
+	}
 	switch key {
 	case "ALL", "OLD":
 		return func(*searchRecord) bool { return true }, nil
@@ -245,7 +249,7 @@ func (q *query) key(depth int) (predicate, error) {
 }
 
 func decodeHeader(v string) string {
-	text, err := new(mime.WordDecoder).DecodeHeader(v)
+	text, err := (&mime.WordDecoder{CharsetReader: charsetReader}).DecodeHeader(v)
 	if err != nil {
 		return v
 	}
@@ -279,6 +283,9 @@ func containsText(part *body, needle string, header bool) bool {
 		reader = base64.NewDecoder(base64.StdEncoding, reader)
 	case "QUOTED-PRINTABLE":
 		reader = quotedprintable.NewReader(reader)
+	}
+	if converted, err := charsetReader(part.params["charset"], reader); err == nil {
+		reader = converted
 	}
 	// Search across chunk boundaries without retaining a large decoded part.
 	stream := make([]byte, 32*1024)
@@ -389,6 +396,9 @@ func (s *session) search(ctx context.Context, args []token, uid bool) (failure e
 	if err != nil {
 		return err
 	}
+	if s.rev2 && !opt.extended {
+		opt.extended, opt.all = true, true
+	}
 	// BAD preserves the prior result. NO for a SAVE request clears it.
 	if opt.save {
 		defer func() {
@@ -399,7 +409,7 @@ func (s *session) search(ctx context.Context, args []token, uid bool) (failure e
 	}
 
 	if len(args) >= 2 && args[0].upper() == "CHARSET" {
-		if s.utf8 {
+		if s.utf8 && !s.rev2 {
 			return ErrSyntax
 		}
 		if !strings.EqualFold(args[1].value, "UTF-8") && !strings.EqualFold(args[1].value, "US-ASCII") {
@@ -407,7 +417,7 @@ func (s *session) search(ctx context.Context, args []token, uid bool) (failure e
 		}
 		args = args[2:]
 	}
-	q := query{rest: args, view: s.selected}
+	q := query{rest: args, view: s.selected, rev2: s.rev2}
 	test, err := q.and(0)
 	if err != nil || len(q.rest) > 0 {
 		return ErrSyntax

@@ -6,6 +6,21 @@ Configure `Server.TLSConfig` with a certificate or GetCertificate. Pass a raw TC
 
 Each successful login must return an independent Store. Resolve access for each operation. Use ErrRevoked to end a session immediately, including during IDLE. Never log credentials, wire commands or literal data. Set TempDir to private storage with a size limit. APPEND and client FETCH may spool temporary data there. MaxBytes defaults to 25 MiB, MaxEntries to 250000 per view and MaxConnections to 100 per listener. Tune the aggregate memory and disk budget before serving large folders.
 
+## Session modes
+
+An authenticated client uses IMAP4rev1 until it sends `ENABLE IMAP4rev2`.
+The latter enables UTF-8 paths and headers, ESEARCH by default, decoded
+fetches, the selected mailbox LIST response and a CLOSED boundary between
+selections. Recent and the first-unseen hint are omitted in that mode.
+Set Server.DisableRev2 to offer only IMAP4rev1 extensions.
+
+A legacy client may instead use `ENABLE UTF8=ACCEPT`. Omit SEARCH CHARSET
+in that mode. APPEND with international headers requires prior negotiation.
+Use SASL PLAIN inside TLS for non-ASCII credentials. Client.Login selects
+this automatically. All stores should check ValidMailboxName before
+creating a folder through another interface. Use NFC for every path.
+The server never rewrites the stored body when serving a legacy client.
+
 ## Storage contract
 
 Use a permanent mailbox ID, a nonzero UIDValidity per UID epoch and strictly increasing UIDs. Never reuse a UID in one epoch. After a destructive restore issue a new UIDValidity. Store a message's original bytes, internal date and size immutably. Return a View sorted by UID. A nonzero revision must change when visible contents or flags change. A matching revision can skip the full reload. Leave it zero to always return all entries.
@@ -45,4 +60,4 @@ does not mark that message as seen. No binary APPEND is advertised.
 
 ## Scope
 
-This implementation advertises IMAP4rev1, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES, LIST-EXTENDED, LIST-STATUS, CHILDREN, STATUS=SIZE and SPECIAL-USE. It supports US-ASCII and UTF-8 searches. Recent is reported as zero. IMAP4rev2, CONDSTORE, QRESYNC, SORT, THREAD, STARTTLS and OAuth are outside the advertised profile. Use interoperable test fixtures and verify your target clients before rollout.
+The server supports IMAP4rev1, IMAP4rev2, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES, LIST-EXTENDED, LIST-STATUS, CHILDREN, STATUS=SIZE and SPECIAL-USE. It supports US-ASCII and UTF-8 searches. Recent is reported as zero in IMAP4rev1. The client uses IMAP4rev1 by default. CONDSTORE, QRESYNC, SORT, THREAD, STARTTLS and OAuth are outside the advertised profile. Use interoperable test fixtures and verify your target clients before rollout.

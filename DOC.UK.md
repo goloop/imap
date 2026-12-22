@@ -43,6 +43,21 @@ Mailbox. Deleted рахує позначені для видалення лис�
 до двох розмірів листа й заголовки на одночасного читача. Невдале
 декодування не позначає лист прочитаним. Бінарний APPEND не оголошується.
 
+## Режими сеансу
+
+Після входу діє IMAP4rev1. Команда `ENABLE IMAP4rev2` вмикає шляхи й
+заголовки UTF-8, ESEARCH за замовчуванням, отримання декодованих частин,
+видачу LIST для вибраної папки й позначку CLOSED при переході між папками.
+Цей режим не повертає Recent і номер першого непрочитаного листа.
+Для старіших клієнтів можна задати Server.DisableRev2.
+
+Клієнт IMAP4rev1 може окремо надіслати `ENABLE UTF8=ACCEPT`. У цьому режимі
+пошук не приймає CHARSET. Міжнародні заголовки при APPEND вимагають
+попередньої домовленості. Для даних входу поза ASCII метод Client.Login
+використовує SASL PLAIN всередині TLS. При створенні папок з інших
+інтерфейсів перевіряйте ValidMailboxName. Зберігайте шляхи у формі NFC.
+Сервер повертає оригінальні байти збережених листів і старим клієнтам.
+
 ## Межі
 
-Сервер оголошує IMAP4rev1, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES, LIST-EXTENDED, LIST-STATUS, CHILDREN, STATUS=SIZE та SPECIAL-USE. Пошук підтримує US-ASCII і UTF-8. Recent дорівнює нулю. IMAP4rev2, CONDSTORE, QRESYNC, SORT, THREAD, STARTTLS і OAuth поза цим профілем. Перед запуском перевірте потрібні клієнти.
+Сервер підтримує IMAP4rev1, IMAP4rev2, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES, LIST-EXTENDED, LIST-STATUS, CHILDREN, STATUS=SIZE та SPECIAL-USE. Пошук підтримує US-ASCII і UTF-8. В IMAP4rev1 Recent дорівнює нулю. Клієнт типово працює з IMAP4rev1. CONDSTORE, QRESYNC, SORT, THREAD, STARTTLS і OAuth поза цим профілем. Перед запуском перевірте потрібні клієнти.

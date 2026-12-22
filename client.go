@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -277,6 +278,11 @@ func (c *Client) run(ctx context.Context, command string, send func() error, con
 func (c *Client) Login(ctx context.Context, user, password string) error {
 	if user == "" || password == "" || !safe(user) || !safe(password) {
 		return ErrSyntax
+	}
+	if !ascii(user) || !ascii(password) {
+		auth := base64.StdEncoding.EncodeToString([]byte("\x00" + user + "\x00" + password))
+		_, err := c.run(ctx, "AUTHENTICATE PLAIN", func() error { return c.send(auth) }, nil)
+		return err
 	}
 	_, err := c.run(ctx, "LOGIN "+quoted(user)+" "+quoted(password), nil, nil)
 	return err

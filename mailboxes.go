@@ -21,7 +21,7 @@ func (s *session) name(t token) (string, error) {
 			return "", err
 		}
 	}
-	if !safe(v) || len(v) > 1024 {
+	if !validMailboxText(v) || len(v) > 1024 {
 		return "", ErrSyntax
 	}
 	return inbox(v), nil
@@ -35,20 +35,33 @@ func (s *session) path(name string) string {
 }
 
 func (s *session) find(ctx context.Context, t token) (Mailbox, error) {
+	b, _, e := s.lookup(ctx, t)
+	return b, e
+}
+
+func (s *session) lookup(ctx context.Context, t token) (Mailbox, bool, error) {
 	name, err := s.name(t)
 	if err != nil || !validName(name) {
-		return Mailbox{}, ErrSyntax
+		return Mailbox{}, false, ErrSyntax
 	}
 	boxes, err := s.store.Mailboxes(ctx)
 	if err != nil {
-		return Mailbox{}, err
+		return Mailbox{}, false, err
 	}
+	var found Mailbox
+	children := false
 	for _, b := range boxes {
 		if inbox(b.Name) == name && b.ID != "" {
-			return b, nil
+			found = b
+		}
+		if strings.HasPrefix(b.Name, name+"/") {
+			children = true
 		}
 	}
-	return Mailbox{}, ErrMissing
+	if found.ID == "" {
+		return found, false, ErrMissing
+	}
+	return found, children, nil
 }
 
 func (s *session) change(ctx context.Context, action Action, args []token) error {
@@ -74,14 +87,14 @@ func (s *session) change(ctx context.Context, action Action, args []token) error
 }
 
 func (s *session) status(box Mailbox, args []token) error {
-	v, err := statusValues(box, args)
+	v, err := s.statusValues(box, args)
 	if err != nil {
 		return err
 	}
 	return s.line("* STATUS %s (%s)", s.path(box.Name), v)
 }
 
-func statusValues(box Mailbox, args []token) (string, error) {
+func (s *session) statusValues(box Mailbox, args []token) (string, error) {
 	fields, rest, err := group(args)
 	if err != nil || len(rest) != 0 || len(fields) == 0 || len(fields) > 32 {
 		return "", ErrSyntax
@@ -93,6 +106,9 @@ func statusValues(box Mailbox, args []token) (string, error) {
 		case "MESSAGES":
 			n = int64(box.Messages)
 		case "RECENT":
+			if s.rev2 {
+				return "", ErrSyntax
+			}
 			n = 0
 		case "UIDNEXT":
 			n = int64(box.UIDNext)
@@ -110,6 +126,23 @@ func statusValues(box Mailbox, args []token) (string, error) {
 		values = append(values, t.upper(), strconv.FormatInt(n, 10))
 	}
 	return strings.Join(values, " "), nil
+}
+
+func listAttrs(box Mailbox, children, subscription bool) []string {
+	var attrs []string
+	if children {
+		attrs = append(attrs, `\HasChildren`)
+	} else {
+		attrs = append(attrs, `\HasNoChildren`)
+	}
+	if subscription && box.Subscribed {
+		attrs = append(attrs, `\Subscribed`)
+	}
+	switch box.Use {
+	case "Archive", "Drafts", "Junk", "Sent", "Trash", "All", "Flagged":
+		attrs = append(attrs, `\`+box.Use)
+	}
+	return attrs
 }
 
 func (s *session) list(ctx context.Context, args []token, lsub bool) error {
@@ -202,7 +235,7 @@ func (s *session) list(ctx context.Context, args []token, lsub bool) error {
 					return err
 				}
 				status = options[:len(options)-len(tail)]
-				if _, err := statusValues(Mailbox{}, status); err != nil {
+				if _, err := s.statusValues(Mailbox{}, status); err != nil {
 					return err
 				}
 				options = tail
@@ -218,7 +251,7 @@ func (s *session) list(ctx context.Context, args []token, lsub bool) error {
 	tree := make(map[string]Mailbox)
 	children := make(map[string]bool)
 	for _, b := range boxes {
-		if !validName(b.Name) {
+		if !ValidMailboxName(b.Name) {
 			return ErrMessage
 		}
 		tree[b.Name] = b
@@ -293,18 +326,7 @@ func (s *session) list(ctx context.Context, args []token, lsub bool) error {
 		} else if box.ID == "" || (lsub && !direct) {
 			attrs = append(attrs, `\Noselect`)
 		}
-		if children[name] {
-			attrs = append(attrs, `\HasChildren`)
-		} else {
-			attrs = append(attrs, `\HasNoChildren`)
-		}
-		if subscription && box.Subscribed {
-			attrs = append(attrs, `\Subscribed`)
-		}
-		switch box.Use {
-		case "Archive", "Drafts", "Junk", "Sent", "Trash":
-			attrs = append(attrs, `\`+box.Use)
-		}
+		attrs = append(attrs, listAttrs(box, children[name], subscription)...)
 		if e = s.line(`* %s (%s) "/" %s%s`, response, strings.Join(attrs, " "), s.path(name), extra); e != nil {
 			return e
 		}
@@ -364,6 +386,9 @@ func (s *session) appendTo(ctx context.Context, args []token) error {
 	}
 	if args[0].size <= 0 {
 		return ErrMessage
+	}
+	if e := validateAppend(ctx, args[0].file, args[0].size, s.utf8); e != nil {
+		return e
 	}
 	delivery.Size, delivery.Body = args[0].size, args[0].file
 	id, e := s.store.Append(ctx, box.ID, delivery)

@@ -26,6 +26,8 @@ type Server struct {
 	PollInterval   time.Duration
 	CommandTimeout time.Duration
 	TempDir        string
+	// DisableRev2 restricts the session to IMAP4rev1 and individual extensions.
+	DisableRev2 bool
 }
 
 func (srv Server) defaults() (Server, error) {
@@ -105,6 +107,7 @@ type session struct {
 	selected *View
 	examine  bool
 	utf8     bool
+	rev2     bool
 	failures int
 	code     string
 	tag      string
@@ -247,6 +250,9 @@ var (
 
 func (s *session) capabilities() string {
 	caps := "IMAP4rev1 ID ENABLE UTF8=ACCEPT LITERAL- NAMESPACE UIDPLUS MOVE UNSELECT IDLE SPECIAL-USE ESEARCH SEARCHRES CHILDREN LIST-EXTENDED LIST-STATUS STATUS=SIZE"
+	if !s.cfg.DisableRev2 {
+		caps += " IMAP4rev2"
+	}
 	if s.store == nil {
 		caps += " AUTH=PLAIN SASL-IR"
 	}
@@ -265,6 +271,9 @@ func (s *session) login(ctx context.Context, cmd string, args []token) error {
 		}
 		if pwd, err = args[1].text(); err != nil {
 			return err
+		}
+		if !ascii(user) || !ascii(pwd) {
+			return ErrSyntax
 		}
 	} else {
 		if len(args) < 1 || len(args) > 2 || args[0].upper() != "PLAIN" {

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Negotiate IMAP4rev2 and UTF8=ACCEPT separately. Check international APPEND headers, NFC mailbox paths and UTF-8 credentials.
+- Decode registered MIME character sets for SEARCH with golang.org/x/text. The module now requires Go 1.26.
+
 - Add BINARY, BINARY.PEEK and BINARY.SIZE fetch items for leaf parts with 63-bit ranges.
 
 - Report LIST-EXTENDED descendants, subscriptions and per-folder status including Deleted and Size.

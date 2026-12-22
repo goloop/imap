@@ -6,7 +6,7 @@ IMAP client and server for Go with implicit TLS, UID-based storage, IDLE and str
 
 ## Features
 
-- Serve IMAP4rev1 on a TLS listener with a session-scoped Store.
+- Serve IMAP4rev1 and opt-in IMAP4rev2 on an implicit TLS listener with a session-scoped Store.
 - Keep stable UIDs across sessions and return UIDPLUS mappings for APPEND, COPY and MOVE.
 - Fetch envelopes, body structures, headers, MIME parts and byte ranges without loading whole blobs into RAM.
 - Read decoded attachment sizes and byte ranges with the IMAP4rev2 BINARY fetch items.

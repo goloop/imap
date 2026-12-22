@@ -120,6 +120,13 @@ func (s *session) fetch(ctx context.Context, uids []uint32, args []token, uid bo
 	if e != nil {
 		return e
 	}
+	if s.rev2 {
+		for _, a := range fields {
+			if a.label == "RFC822" || a.label == "RFC822.HEADER" || a.label == "RFC822.TEXT" {
+				return ErrSyntax
+			}
+		}
+	}
 	for _, id := range uids {
 		if err := ctx.Err(); err != nil {
 			return err

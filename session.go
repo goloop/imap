@@ -7,9 +7,18 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 func (s *session) dispatch(ctx context.Context, command string, args []token) error {
+	for _, t := range args {
+		if t.kind == quote && (!utf8.ValidString(t.value) || !s.utf8 && !ascii(t.value)) {
+			return ErrSyntax
+		}
+	}
+	if s.rev2 && (command == "CHECK" || command == "LSUB") {
+		return ErrSyntax
+	}
 	switch command {
 	case "CAPABILITY":
 		if len(args) != 0 {
@@ -50,13 +59,34 @@ func (s *session) dispatch(ctx context.Context, command string, args []token) er
 		if len(args) == 0 || s.selected != nil {
 			return ErrSyntax
 		}
+		var enabled []string
 		for _, v := range args {
-			if v.upper() == "UTF8=ACCEPT" {
-				s.utf8 = true
-				return s.line("* ENABLED UTF8=ACCEPT")
+			if v.kind != atom || !validKeyword(v.value) {
+				return ErrSyntax
+			}
+			switch v.upper() {
+			case "UTF8=ACCEPT":
+				enabled = append(enabled, "UTF8=ACCEPT")
+			case "IMAP4REV2":
+				if !s.cfg.DisableRev2 {
+					enabled = append(enabled, "IMAP4rev2")
+				}
 			}
 		}
-		return s.line("* ENABLED")
+		var reply strings.Builder
+		seen := map[string]bool{}
+		for _, name := range enabled {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			if name == "IMAP4rev2" {
+				s.rev2 = true
+			}
+			s.utf8 = true
+			reply.WriteString(" " + name)
+		}
+		return s.line("* ENABLED%s", reply.String())
 	case "NAMESPACE":
 		if len(args) != 0 {
 			return ErrSyntax
@@ -210,8 +240,13 @@ func (s *session) selectBox(ctx context.Context, args []token, readonly bool) er
 	if len(args) != 1 {
 		return ErrSyntax
 	}
+	if s.rev2 && s.selected != nil {
+		if e := s.line("* OK [CLOSED] Previous mailbox closed"); e != nil {
+			return e
+		}
+	}
 	s.selected, s.saved = nil, nil
-	b, err := s.find(ctx, args[0])
+	b, hasChildren, err := s.lookup(ctx, args[0])
 	if err != nil {
 		return err
 	}
@@ -237,11 +272,22 @@ func (s *session) selectBox(ctx context.Context, args []token, readonly bool) er
 	s.line("* FLAGS (%s)", flags)
 	s.line("* OK [PERMANENTFLAGS (%s)] Permanent flags", supported)
 	s.line("* %d EXISTS", len(v.Entries))
-	s.line("* 0 RECENT")
-	for i, m := range v.Entries {
-		if m.Flags&Seen == 0 {
-			s.line("* OK [UNSEEN %d] First unseen", i+1)
-			break
+	if s.rev2 {
+		attrs := listAttrs(b, hasChildren, true)
+		old := ""
+		if args[0].value != b.Name {
+			old = " (OLDNAME (" + s.path(args[0].value) + "))"
+		}
+		if e := s.line(`* LIST (%s) "/" %s%s`, strings.Join(attrs, " "), s.path(b.Name), old); e != nil {
+			return e
+		}
+	} else {
+		s.line("* 0 RECENT")
+		for i, m := range v.Entries {
+			if m.Flags&Seen == 0 {
+				s.line("* OK [UNSEEN %d] First unseen", i+1)
+				break
+			}
 		}
 	}
 	s.line("* OK [UIDVALIDITY %d] UID validity", v.Box.UIDValidity)
