@@ -13,6 +13,10 @@ func TestLegacyAndEnabled(t *testing.T) {
 	p.want("CAPABILITY", "IMAP4rev1", "IMAP4rev2", "UTF8=ACCEPT")
 	p.want("SELECT INBOX", "* 0 RECENT", "* OK [UNSEEN 1]")
 	p.want("UID SEARCH ALL", "* SEARCH 1")
+	p.want(`SEARCH CHARSET UTF-8 TEXT "Текст"`, "* SEARCH 1")
+	p.want(`UID SEARCH CHARSET UTF-8 SUBJECT "Зустріч"`, "* SEARCH 1")
+	p.want(`UID SEARCH CHARSET US-ASCII SUBJECT "Зустріч"`, "z0 BAD")
+	p.want(`SEARCH TEXT "Текст"`, "z0 BAD")
 	if data := p.want("FETCH 1 ENVELOPE", "=?utf-8?"); !ascii(data) {
 		t.Fatal(data)
 	}

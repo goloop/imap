@@ -408,6 +408,7 @@ func (s *session) search(ctx context.Context, args []token, uid bool) (failure e
 		}()
 	}
 
+	unicodeTerms := s.utf8
 	if len(args) >= 2 && args[0].upper() == "CHARSET" {
 		if s.utf8 && !s.rev2 {
 			return ErrSyntax
@@ -415,7 +416,11 @@ func (s *session) search(ctx context.Context, args []token, uid bool) (failure e
 		if !strings.EqualFold(args[1].value, "UTF-8") && !strings.EqualFold(args[1].value, "US-ASCII") {
 			return errCharset
 		}
+		unicodeTerms = strings.EqualFold(args[1].value, "UTF-8")
 		args = args[2:]
+	}
+	if !unicodeTerms && slices.ContainsFunc(args, func(t token) bool { return t.kind == quote && !ascii(t.value) }) {
+		return ErrSyntax
 	}
 	q := query{rest: args, view: s.selected, rev2: s.rev2}
 	test, err := q.and(0)

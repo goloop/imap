@@ -11,8 +11,11 @@ import (
 )
 
 func (s *session) dispatch(ctx context.Context, command string, args []token) error {
+	// Some IMAP4rev1 clients quote search strings after explicitly
+	// declaring CHARSET UTF-8. Validate that exception inside search.
+	searchCommand := command == "SEARCH" || command == "UID" && len(args) > 0 && args[0].upper() == "SEARCH"
 	for _, t := range args {
-		if t.kind == quote && (!utf8.ValidString(t.value) || !s.utf8 && !ascii(t.value)) {
+		if t.kind == quote && (!utf8.ValidString(t.value) || !s.utf8 && !searchCommand && !ascii(t.value)) {
 			return ErrSyntax
 		}
 	}
