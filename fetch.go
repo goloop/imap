@@ -116,6 +116,20 @@ func attributes(args []token, uid bool) ([]attribute, error) {
 }
 
 func (s *session) fetch(ctx context.Context, uids []uint32, args []token, uid bool) error {
+	args, modifiers, e := fetchOptions(args)
+	if e != nil {
+		return e
+	}
+	if len(modifiers) > 0 {
+		if !uid || len(modifiers) != 2 || modifiers[0].upper() != "PARTIAL" {
+			return ErrSyntax
+		}
+		p, err := parsePartial(modifiers[1])
+		if err != nil {
+			return err
+		}
+		uids = p.selectIDs(uids)
+	}
 	fields, e := attributes(args, uid)
 	if e != nil {
 		return e

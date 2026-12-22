@@ -57,6 +57,20 @@ the result without resending every range. SAVE alone omits the
 untagged response. Saved results are session local, follow UIDs
 through expunges and reset on each successful SELECT or EXAMINE.
 
+### Pages
+
+- `UID SEARCH RETURN (COUNT PARTIAL -1:-50) UNSEEN` returns a total
+  and the last 50 matching UIDs in mailbox order. A range beyond the
+  available matches returns NIL. Positive indexes start at one.
+- `UID FETCH 5:* (UID FLAGS) (PARTIAL 1:20)` addresses a page of existing
+  messages in that UID range. Missing UIDs consume no positions.
+- With ordering enabled, `UID SORT RETURN (PARTIAL 1:10 MIN MAX)
+  (REVERSE DATE) UTF-8 ALL` returns the ten newest plus the two ends
+  of the sorted result. ESEARCH preserves the requested sort order.
+
+With SAVE, PARTIAL stores the page plus any requested MIN and MAX.
+COUNT stores all matches. Later uses of `$` always have mailbox order.
+
 ## Mailbox status
 
 Populate the Messages, Unseen, Deleted and Size fields of each selectable

@@ -3,6 +3,7 @@ package imap
 import (
 	"cmp"
 	"context"
+	"errors"
 	"mime"
 	"net/mail"
 	"net/textproto"
@@ -64,10 +65,23 @@ func parseSort(keys []token) (sortPlan, error) {
 	return p, nil
 }
 
-func (s *session) order(ctx context.Context, method string, args []token, uid bool) error {
+func (s *session) order(ctx context.Context, method string, args []token, uid bool) (failure error) {
+	var opt searchOptions
 	var plan sortPlan
 	var algorithm string
 	if method == "SORT" {
+		var err error
+		opt, args, err = returnOptions(args)
+		if err != nil {
+			return err
+		}
+		if opt.save {
+			defer func() {
+				if failure != nil && !errors.Is(failure, ErrSyntax) {
+					s.saved = nil
+				}
+			}()
+		}
 		keys, rest, err := group(args)
 		if err != nil {
 			return ErrSyntax
@@ -100,6 +114,24 @@ func (s *session) order(ctx context.Context, method string, args []token, uid bo
 	rows, err := s.sorted(ctx, plan, args[1:], charset == "UTF-8")
 	if err != nil {
 		return err
+	}
+	if opt.extended {
+		if opt.save {
+			saved := slices.Clone(opt.saved(rows))
+			for i, n := range saved {
+				saved[i] = s.selected.Entries[n-1].UID
+			}
+			// The stored result is always in UID order. Its use as a set
+			// remains correct after expunges, even after a backwards sort.
+			slices.Sort(saved)
+			s.saved = saved
+		}
+		if uid {
+			for i, n := range rows {
+				rows[i] = s.selected.Entries[n-1].UID
+			}
+		}
+		return s.result(opt, uid, rows)
 	}
 	var result strings.Builder
 	result.Grow(len(rows) * 6)

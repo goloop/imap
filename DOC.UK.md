@@ -81,6 +81,21 @@ Mailbox. Deleted рахує позначені для видалення лис�
 
 Сервер підтримує IMAP4rev1, IMAP4rev2, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES, LIST-EXTENDED, LIST-STATUS, CHILDREN, STATUS=SIZE та SPECIAL-USE. Пошук підтримує US-ASCII і UTF-8. В IMAP4rev1 Recent дорівнює нулю. Клієнт типово працює з IMAP4rev1. CONDSTORE, QRESYNC, серверний STARTTLS і OAuth поза цим профілем. Перед запуском перевірте потрібні клієнти.
 
+## Сторінки результатів
+
+- `UID SEARCH RETURN (COUNT PARTIAL -1:-50) UNSEEN` повертає кількість
+  та останні 50 відповідних UID у порядку папки. Поза доступними
+  позиціями повертається NIL. Перший додатний індекс дорівнює одиниці.
+- `UID FETCH 5:* (UID FLAGS) (PARTIAL 1:20)` повертає сторінку наявних
+  листів з діапазону UID. Видалені листи не займають позицій.
+- З увімкненим сортуванням `UID SORT RETURN (PARTIAL 1:10 MIN MAX)
+  (REVERSE DATE) UTF-8 ALL` повертає десять найновіших і обидва краї
+  відсортованої вибірки. ESEARCH зберігає заданий порядок.
+
+При SAVE разом із PARTIAL зберігаються сторінка і запитані MIN та MAX.
+Якщо також задано COUNT, зберігаються всі збіги. Наступні запити
+зі знаком `$` використовують порядок папки.
+
 ## Необов'язкове пакетне читання заголовків
 
 Реалізуйте HeaderStore на автентифікованому Store для отримання

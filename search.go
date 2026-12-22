@@ -325,6 +325,7 @@ func matchesSaved(r *searchRecord) bool {
 
 type searchOptions struct {
 	extended, all, count, minimum, maximum, save bool
+	part                                         partialRange
 }
 
 func returnOptions(args []token) (searchOptions, []token, error) {
@@ -338,10 +339,25 @@ func returnOptions(args []token) (searchOptions, []token, error) {
 	}
 	opt.extended = true
 	opt.all = len(list) == 0
-	for _, v := range list {
+	for len(list) > 0 {
+		v := list[0]
+		list = list[1:]
 		switch v.upper() {
 		case "ALL":
+			if opt.all || opt.part.raw != "" {
+				return opt, nil, ErrSyntax
+			}
 			opt.all = true
+		case "PARTIAL":
+			if len(list) == 0 || opt.all || opt.part.raw != "" {
+				return opt, nil, ErrSyntax
+			}
+			p, err := parsePartial(list[0])
+			if err != nil {
+				return opt, nil, err
+			}
+			list = list[1:]
+			opt.part = p
 		case "COUNT":
 			opt.count = true
 		case "MIN":
@@ -358,7 +374,22 @@ func returnOptions(args []token) (searchOptions, []token, error) {
 }
 
 func (opt searchOptions) saved(ids []uint32) []uint32 {
-	if len(ids) == 0 || opt.all || opt.count || (!opt.minimum && !opt.maximum) {
+	if len(ids) == 0 || opt.all || opt.count {
+		return ids
+	}
+	if opt.part.raw != "" {
+		start, end := opt.part.bounds(len(ids))
+		selected := make([]uint32, 0, end-start+2)
+		if opt.minimum && (start > 0 || start == end) {
+			selected = append(selected, ids[0])
+		}
+		selected = append(selected, ids[start:end]...)
+		if opt.maximum && (end < len(ids) || start == end) && (len(selected) == 0 || selected[len(selected)-1] != ids[len(ids)-1]) {
+			selected = append(selected, ids[len(ids)-1])
+		}
+		return selected
+	}
+	if !opt.minimum && !opt.maximum {
 		return ids
 	}
 	if opt.maximum && opt.minimum && len(ids) > 1 {
@@ -379,7 +410,7 @@ func (s *session) result(opt searchOptions, uid bool, ids []uint32) error {
 		}
 		return s.line("* SEARCH%s", found.String())
 	}
-	if !opt.all && !opt.count && !opt.minimum && !opt.maximum {
+	if !opt.all && !opt.count && !opt.minimum && !opt.maximum && opt.part.raw == "" {
 		return nil
 	}
 	parts := []string{"* ESEARCH (TAG " + quoted(s.tag) + ")"}
@@ -396,6 +427,9 @@ func (s *session) result(opt searchOptions, uid bool, ids []uint32) error {
 		if opt.all {
 			parts = append(parts, "ALL", compact(ids))
 		}
+	}
+	if opt.part.raw != "" {
+		parts = append(parts, "PARTIAL", opt.part.response(ids))
 	}
 	if opt.count {
 		parts = append(parts, "COUNT", strconv.Itoa(len(ids)))
@@ -432,14 +466,18 @@ func (s *session) search(ctx context.Context, args []token, uid bool) (failure e
 		args = args[2:]
 	}
 	var found, saved []uint32
+	early := opt.part.raw != "" && !opt.part.last && !opt.count && !opt.maximum
 	err = s.visit(ctx, args, unicodeTerms, func(r *searchRecord) error {
 		found = append(found, r.number(uid))
 		if opt.save {
 			saved = append(saved, r.entry.UID)
 		}
+		if early && uint32(len(found)) >= opt.part.high {
+			return errWindowComplete
+		}
 		return nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errWindowComplete) {
 		return err
 	}
 	if opt.save {

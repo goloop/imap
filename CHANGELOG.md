@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Page SEARCH and UID FETCH results with PARTIAL (RFC 9394). Support ESORT return options, sorted pages and saved UIDs.
+
 - Support SORT, SORT=DISPLAY, THREAD=REFERENCES and THREAD=ORDEREDSUBJECT with Server.BaseSubject.
 - Apply I18NLEVEL=1 to header and body searches. Match across UTF-8 stream boundaries and fall back to octets for an unknown character set.
 
