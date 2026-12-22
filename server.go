@@ -210,6 +210,8 @@ func (srv Server) serve(ctx context.Context, c net.Conn) error {
 				response = "NO [LIMIT] Request too large"
 			case errors.Is(err, errAuth):
 				response = "NO [AUTHENTICATIONFAILED] Login rejected"
+			case errors.Is(err, errCTE):
+				response = "NO [UNKNOWN-CTE] Unsupported transfer encoding"
 			case errors.Is(err, errCharset):
 				response = "NO [BADCHARSET (US-ASCII UTF-8)] Unsupported character set"
 			case errors.Is(err, errCreate):
@@ -238,6 +240,7 @@ func (s *session) flush() error { return s.w.Flush() }
 
 var (
 	errAuth    = errors.New("imap: login failed")
+	errCTE     = errors.New("imap: unsupported transfer encoding")
 	errCharset = errors.New("imap: unsupported charset")
 	errCreate  = errors.New("imap: missing destination")
 )

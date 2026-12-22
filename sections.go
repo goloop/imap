@@ -100,7 +100,7 @@ func (idx *indexer) parse(raw segment, depth int) (*body, error) {
 	if p.cte == "" {
 		p.cte = "7BIT"
 	}
-	nested := major == "MESSAGE" && minor == "RFC822"
+	nested := major == "MESSAGE" && (minor == "RFC822" || minor == "GLOBAL")
 	if nested && (p.cte == "BASE64" || p.cte == "QUOTED-PRINTABLE") {
 		p.major, p.minor = "APPLICATION", "OCTET-STREAM"
 		return p, nil
@@ -257,7 +257,7 @@ func parseSection(v string) (section, error) {
 	return result, nil
 }
 
-func (sec section) resolve(root *body) (segment, bool) {
+func (sec section) node(root *body) (*body, bool) {
 	p := root
 	for i, n := range sec.indexes {
 		top := i == 0
@@ -267,13 +267,21 @@ func (sec section) resolve(root *body) (segment, bool) {
 		}
 		if len(p.parts) == 0 {
 			if !top || n != 1 {
-				return segment{}, false
+				return nil, false
 			}
 		} else if n > uint32(len(p.parts)) {
-			return segment{}, false
+			return nil, false
 		} else {
 			p = p.parts[n-1]
 		}
+	}
+	return p, true
+}
+
+func (sec section) resolve(root *body) (segment, bool) {
+	p, ok := sec.node(root)
+	if !ok {
+		return segment{}, false
 	}
 	if len(sec.indexes) > 0 {
 		switch sec.kind {

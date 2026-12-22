@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add BINARY, BINARY.PEEK and BINARY.SIZE fetch items for leaf parts with 63-bit ranges.
+
 - Report LIST-EXTENDED descendants, subscriptions and per-folder status including Deleted and Size.
 
 - Support ESEARCH, SEARCHRES and 63-bit SEARCH size arguments.

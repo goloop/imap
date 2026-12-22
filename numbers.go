@@ -26,6 +26,17 @@ func decimal(s string, zero bool) (uint32, error) {
 	return uint32(n), nil
 }
 
+func number64(s string, zero bool) (int64, error) {
+	if s == "" || !zero && s[0] == '0' {
+		return 0, ErrSyntax
+	}
+	n, e := strconv.ParseUint(s, 10, 63)
+	if e != nil {
+		return 0, ErrSyntax
+	}
+	return int64(n), nil
+}
+
 func num(n uint32) string { return strconv.FormatUint(uint64(n), 10) }
 
 // Interpret ranges as intervals, including reversed ranges. Never allocate

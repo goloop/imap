@@ -5,15 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 )
 
 type attribute struct {
-	label         string
-	literal, peek bool
-	partial       bool
-	offset, count uint32
-	section       section
+	label            string
+	literal, peek    bool
+	partial          bool
+	offset, count    int64
+	binary, sizeOnly bool
+	section          section
 }
 
 func parseAttribute(v string) (attribute, error) {
@@ -30,7 +32,9 @@ func parseAttribute(v string) (attribute, error) {
 		return a, nil
 	}
 	prefix, spec, ok := strings.Cut(v, "[")
-	if !ok || prefix != "BODY" && prefix != "BODY.PEEK" {
+	a.binary = prefix == "BINARY" || prefix == "BINARY.PEEK" || prefix == "BINARY.SIZE"
+	a.sizeOnly = prefix == "BINARY.SIZE"
+	if !ok || !a.binary && prefix != "BODY" && prefix != "BODY.PEEK" {
 		return a, ErrSyntax
 	}
 	section, part, ok := strings.Cut(spec, "]")
@@ -42,8 +46,11 @@ func parseAttribute(v string) (attribute, error) {
 	if err != nil {
 		return a, err
 	}
-	a.peek, a.literal = prefix == "BODY.PEEK", true
-	a.label = "BODY[" + section + "]"
+	if a.binary && a.section.kind != "" || a.sizeOnly && part != "" {
+		return a, ErrSyntax
+	}
+	a.peek, a.literal = strings.HasSuffix(prefix, ".PEEK") || a.sizeOnly, true
+	a.label = strings.TrimSuffix(prefix, ".PEEK") + "[" + section + "]"
 	if part != "" {
 		if !strings.HasPrefix(part, "<") || !strings.HasSuffix(part, ">") {
 			return a, ErrSyntax
@@ -52,16 +59,16 @@ func parseAttribute(v string) (attribute, error) {
 		if !ok {
 			return a, ErrSyntax
 		}
-		a.offset, err = decimal(pos, true)
+		a.offset, err = number64(pos, true)
 		if err != nil {
 			return a, err
 		}
-		a.count, err = decimal(count, false)
+		a.count, err = number64(count, false)
 		if err != nil {
 			return a, err
 		}
 		a.partial = true
-		a.label += "<" + num(a.offset) + ">"
+		a.label += "<" + strconv.FormatInt(a.offset, 10) + ">"
 	}
 	return a, nil
 }
@@ -141,10 +148,10 @@ func (s *session) fetchOne(ctx context.Context, seq int, m *Entry, fields []attr
 		}
 		if a.literal {
 			wantContent = true
-			if !a.peek {
+			if !a.peek && !a.binary && len(a.section.indexes) == 0 {
 				mark = true
 			}
-			if len(a.section.indexes) > 0 {
+			if len(a.section.indexes) > 0 || a.binary {
 				needTree = true
 			}
 			if a.section.kind != "" {
@@ -175,6 +182,26 @@ func (s *session) fetchOne(ctx context.Context, seq int, m *Entry, fields []attr
 			root = &body{header: h, fields: fields, payload: raw.sub(int64(len(h)), raw.size)}
 		}
 	}
+	// Decode before any implicit Seen update or untagged FETCH prefix.
+	// An error must leave both the mailbox and the wire framing intact.
+	var decoded binaryBatch
+	defer decoded.close()
+	if needTree {
+		for _, a := range fields {
+			if a.binary {
+				if err := decoded.add(ctx, s.cfg.TempDir, root, a); err != nil {
+					return err
+				}
+				if _, ok := decoded.get(root, a); ok && !a.peek {
+					mark = true
+				}
+			} else if a.literal && !a.peek && len(a.section.indexes) > 0 {
+				if _, ok := a.section.resolve(root); ok {
+					mark = true
+				}
+			}
+		}
+	}
 	if mark && !s.examine && m.Flags&Seen == 0 {
 		updated, e := s.store.StoreFlags(ctx, s.selected.Box.ID, []uint32{m.UID}, Update{Mode: Add, Flags: Seen})
 		if e != nil {
@@ -200,7 +227,26 @@ func (s *session) fetchOne(ctx context.Context, seq int, m *Entry, fields []attr
 		}
 		if a.literal {
 			span := raw
-			if len(a.section.indexes) > 0 || a.section.kind != "" {
+			prefix := ""
+			if a.binary {
+				part, ok := decoded.get(root, a)
+				if !ok {
+					if s.write("NIL") != nil {
+						return ErrClosed
+					}
+					continue
+				}
+				if a.sizeOnly {
+					if s.write(strconv.FormatInt(part.span.size, 10)) != nil {
+						return ErrClosed
+					}
+					continue
+				}
+				span = part.span
+				if part.nul {
+					prefix = "~"
+				}
+			} else if len(a.section.indexes) > 0 || a.section.kind != "" {
 				var ok bool
 				span, ok = a.section.resolve(root)
 				if !ok {
@@ -211,9 +257,10 @@ func (s *session) fetchOne(ctx context.Context, seq int, m *Entry, fields []attr
 				}
 			}
 			if a.partial {
-				span = span.sub(int64(a.offset), int64(a.offset)+int64(a.count))
+				begin := min(a.offset, span.size)
+				span = span.sub(begin, begin+min(a.count, span.size-begin))
 			}
-			if s.line("{%d}", span.size) != nil {
+			if s.line("%s{%d}", prefix, span.size) != nil {
 				return ErrClosed
 			}
 			if _, err := io.CopyN(s.w, span.reader(), span.size); err != nil {

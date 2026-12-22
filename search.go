@@ -144,15 +144,15 @@ func (q *query) key(depth int) (predicate, error) {
 		}, nil
 	case "LARGER", "SMALLER":
 		size, e := q.term()
-		n, err := strconv.ParseUint(size, 10, 63)
+		n, err := number64(size, true)
 		if e != nil || err != nil {
 			return nil, ErrSyntax
 		}
 		return func(r *searchRecord) bool {
 			if key == "LARGER" {
-				return r.entry.Size > int64(n)
+				return r.entry.Size > n
 			}
-			return r.entry.Size < int64(n)
+			return r.entry.Size < n
 		}, nil
 	case "SENTBEFORE", "SENTON", "SENTSINCE", "BEFORE", "ON", "SINCE":
 		date, e := q.term()

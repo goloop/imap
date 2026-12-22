@@ -33,6 +33,16 @@ counts with `LIST "" "*" RETURN (STATUS (MESSAGES UNSEEN DELETED SIZE))`.
 Use RECURSIVEMATCH with SUBSCRIBED or SPECIAL-USE to discover descendants
 without fetching a full hierarchy.
 
+## Decoded sections
+
+Request `BINARY.SIZE[2]` and `BINARY.PEEK[2]<0.8192>` to read the decoded
+size and first 8192 octets of the second leaf part. Text uses CRLF.
+A size request alone counts bytes in memory. Reads spool decoded parts
+to a private file in TempDir and share ranges from the same part.
+Budget up to twice the stored message size per simultaneous reader
+for line ending conversion, plus header overhead. A failed decode
+does not mark that message as seen. No binary APPEND is advertised.
+
 ## Scope
 
 This implementation advertises IMAP4rev1, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES, LIST-EXTENDED, LIST-STATUS, CHILDREN, STATUS=SIZE and SPECIAL-USE. It supports US-ASCII and UTF-8 searches. Recent is reported as zero. IMAP4rev2, CONDSTORE, QRESYNC, SORT, THREAD, STARTTLS and OAuth are outside the advertised profile. Use interoperable test fixtures and verify your target clients before rollout.
