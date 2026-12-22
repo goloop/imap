@@ -77,10 +77,11 @@ func (r *searchRecord) index() *body {
 type predicate func(*searchRecord) bool
 
 type query struct {
-	rest  []token
-	view  *View
-	rev2  bool
-	count int
+	rest      []token
+	view      *View
+	rev2      bool
+	modSearch bool
+	count     int
 }
 
 func (q *query) pop() (token, error) {
@@ -151,6 +152,8 @@ func (q *query) key(depth int) (predicate, error) {
 		return nil, ErrSyntax
 	}
 	switch key {
+	case "MODSEQ":
+		return q.modCriterion()
 	case "ALL", "OLD":
 		return func(*searchRecord) bool { return true }, nil
 	case "RECENT", "NEW":
@@ -402,13 +405,14 @@ func (opt searchOptions) saved(ids []uint32) []uint32 {
 }
 
 func (s *session) result(opt searchOptions, uid bool, ids []uint32) error {
+	mod := s.maxModSeq(opt, ids, uid)
 	if !opt.extended {
 		var found strings.Builder
 		for _, n := range ids {
 			found.WriteByte(' ')
 			found.WriteString(num(n))
 		}
-		return s.line("* SEARCH%s", found.String())
+		return s.line("* SEARCH%s%s", found.String(), modSuffix(mod))
 	}
 	if !opt.all && !opt.count && !opt.minimum && !opt.maximum && opt.part.raw == "" {
 		return nil
@@ -433,6 +437,9 @@ func (s *session) result(opt searchOptions, uid bool, ids []uint32) error {
 	}
 	if opt.count {
 		parts = append(parts, "COUNT", strconv.Itoa(len(ids)))
+	}
+	if mod != 0 {
+		parts = append(parts, "MODSEQ", strconv.FormatInt(mod, 10))
 	}
 	return s.line("%s", strings.Join(parts, " "))
 }
@@ -504,6 +511,12 @@ func (s *session) visit(ctx context.Context, args []token, unicodeTerms bool, fn
 	test, err := q.and(0)
 	if err != nil || len(q.rest) > 0 {
 		return ErrSyntax
+	}
+	s.modSearch = q.modSearch
+	if q.modSearch {
+		if err = s.enableCondStore(); err != nil {
+			return err
+		}
 	}
 	batch := s.headers(nil)
 	// The current record is borrowed only during this iteration.

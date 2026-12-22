@@ -104,19 +104,23 @@ func (srv Server) ServeConn(ctx context.Context, conn net.Conn) error {
 }
 
 type session struct {
-	cfg      Server
-	conn     net.Conn
-	r        *bufio.Reader
-	w        *bufio.Writer
-	store    Store
-	selected *View
-	examine  bool
-	utf8     bool
-	rev2     bool
-	failures int
-	code     string
-	tag      string
-	saved    []uint32 // sorted UIDs from the last SEARCH RETURN (SAVE)
+	cfg                Server
+	conn               net.Conn
+	r                  *bufio.Reader
+	w                  *bufio.Writer
+	store              Store
+	selected           *View
+	examine            bool
+	condstore, qresync bool
+	delayed            bool  // an earlier change may still be pending
+	modSearch          bool  // current search grammar includes a MODSEQ criterion
+	pendingFlags       []int // deferred only until VANISHED (EARLIER) is sent
+	utf8               bool
+	rev2               bool
+	failures           int
+	code               string
+	tag                string
+	saved              []uint32 // sorted UIDs from the last SEARCH RETURN (SAVE)
 }
 
 func (srv Server) serve(ctx context.Context, c net.Conn) error {
@@ -192,6 +196,17 @@ func (srv Server) serve(ctx context.Context, c net.Conn) error {
 		work, cancel := context.WithDeadline(ctx, deadline)
 		s.tag, s.code = tag, ""
 		err = s.dispatch(work, cmd, args[2:])
+		if s.pendingFlags != nil && !errors.Is(err, ErrRevoked) && !errors.Is(err, ErrClosed) {
+			if flagErr := s.flushFlags(); flagErr != nil {
+				err = ErrClosed
+			}
+		}
+		if s.delayed && s.selected != nil {
+			s.delayed = false
+			if highErr := s.highest(); highErr != nil {
+				err = ErrClosed
+			}
+		}
 		cancel()
 		release(args)
 		if errors.Is(err, ErrClosed) || errors.Is(err, ErrRevoked) || s.failures >= 5 {
@@ -256,6 +271,12 @@ var (
 func (s *session) capabilities() string {
 	caps := "IMAP4rev1 ID ENABLE UTF8=ACCEPT LITERAL- NAMESPACE UIDPLUS MOVE UNSELECT IDLE SPECIAL-USE ESEARCH SEARCHRES CHILDREN LIST-EXTENDED LIST-STATUS STATUS=SIZE"
 	caps += " I18NLEVEL=1 PARTIAL"
+	if _, ok := s.store.(ModSeqStore); ok {
+		caps += " CONDSTORE"
+		if _, ok := s.store.(ResyncStore); ok {
+			caps += " QRESYNC"
+		}
+	}
 	if s.cfg.BaseSubject != nil {
 		caps += " SORT SORT=DISPLAY ESORT THREAD=ORDEREDSUBJECT THREAD=REFERENCES"
 	}

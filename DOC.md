@@ -34,6 +34,35 @@ Use a permanent mailbox ID, a nonzero UIDValidity per UID epoch and strictly inc
 
 Resolve writes using the UIDs supplied by the server inside a transaction. Apply Update to the latest flags under lock. Delete only selected UIDs that still have the Deleted flag. Commit the destination, quota accounting and source removal together for MOVE. Return only actual mappings in ascending source order. Treat Content as a random-access immutable file, and close any backend resources in Close.
 
+## Offline synchronization
+
+Return a `ModSeqStore` from authentication to advertise CONDSTORE. Persist
+a positive 63-bit `HighestModSeq` per mailbox and a `ModSeq` per entry.
+Advance the counter under a write lock on every effective change and use
+the new value for the affected row. A move changes both mailboxes. Supply
+versions in Mailboxes, View and both flag methods. The optional view
+revision may also encode unrelated changes such as access revocation.
+
+Compare the inclusive bound in StoreFlagsSince under the same lock as the
+write. Include all successful rows, even unchanged ones, and separately
+return the sorted UIDs that exceeded the bound. A client can then merge
+conflicts from the MODIFIED response. One version per message suffices for
+all flags. MODSEQ search is inclusive. CHANGEDSINCE is exclusive and runs
+after PARTIAL selects its page.
+
+A `ResyncStore` also enables QRESYNC after login. In ExpungedSince check
+current access and return UIDs removed after the first bound through the
+second, in UID order. Truncate old history as needed. Return incomplete
+history when the lower bound predates the retained data. The server then
+intersects the requested intervals with gaps below UIDNEXT. It considers
+client sequence matches and never expands an untrusted UID range.
+
+A client can send `ENABLE QRESYNC` followed by
+`SELECT INBOX (QRESYNC (123 456 1:900))`. The parameters are UIDVALIDITY,
+the saved HIGHESTMODSEQ and optional known UIDs. VANISHED (EARLIER) reports
+prior removals. VANISHED without EARLIER updates the live sequence map.
+A different UIDVALIDITY invalidates the client cache and skips the delta.
+
 ## Client
 
 Use ClientOptions.PreferRev2 to negotiate IMAP4rev2 after authentication.
@@ -92,7 +121,7 @@ does not mark that message as seen. No binary APPEND is advertised.
 
 ## Scope
 
-The server supports IMAP4rev1, IMAP4rev2, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES, LIST-EXTENDED, LIST-STATUS, CHILDREN, STATUS=SIZE and SPECIAL-USE. It supports US-ASCII and UTF-8 searches. Recent is reported as zero in IMAP4rev1. The client uses IMAP4rev1 by default. CONDSTORE, QRESYNC, server-side STARTTLS and OAuth are outside the advertised profile. Use interoperable test fixtures and verify your target clients before rollout.
+The server supports IMAP4rev1, IMAP4rev2, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES, LIST-EXTENDED, LIST-STATUS, CHILDREN, STATUS=SIZE and SPECIAL-USE. It supports US-ASCII and UTF-8 searches. Recent is reported as zero in IMAP4rev1. The client uses IMAP4rev1 by default. Server-side STARTTLS and OAuth are outside the advertised profile. Use interoperable test fixtures and verify your target clients before rollout.
 
 ## Optional header batches
 

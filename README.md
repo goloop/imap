@@ -12,6 +12,7 @@ IMAP client and server for Go with implicit TLS, UID-based storage, IDLE and str
 - Read decoded attachment sizes and byte ranges with the IMAP4rev2 BINARY fetch items.
 - Batch exact headers through an optional HeaderStore for search and envelope fetches.
 - Search multilingual text with I18NLEVEL=1 and RFC 5051 octet fallback.
+- Use CONDSTORE and QRESYNC with a versioned backend for offline clients.
 - Page through large result sets with PARTIAL, ESORT and UID FETCH ranges.
 - Enable SORT, SORT=DISPLAY and THREAD with a shared base subject extractor.
 - Reconstruct conversations from References and In-Reply-To, including missing ancestors.

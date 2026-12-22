@@ -44,11 +44,15 @@ type Mailbox struct {
 	UIDValidity, UIDNext      uint32
 	Messages, Unseen, Deleted uint32
 	Size                      int64
+	// HighestModSeq is the persistent change counter for ModSeqStore.
+	HighestModSeq int64
 }
 
 // Entry describes one message in a mailbox snapshot.
 type Entry struct {
-	UID      uint32
+	UID uint32
+	// ModSeq is the most recent change to this entry within the folder.
+	ModSeq   int64
 	Flags    Flags
 	Keywords []string
 	Size     int64

@@ -74,6 +74,14 @@ func (s *session) dispatch(ctx context.Context, command string, args []token) er
 				return ErrSyntax
 			}
 			switch v.upper() {
+			case "CONDSTORE":
+				if _, ok := s.store.(ModSeqStore); ok {
+					enabled = append(enabled, "CONDSTORE")
+				}
+			case "QRESYNC":
+				if _, ok := s.store.(ResyncStore); ok {
+					enabled = append(enabled, "QRESYNC")
+				}
 			case "UTF8=ACCEPT":
 				enabled = append(enabled, "UTF8=ACCEPT")
 			case "IMAP4REV2":
@@ -89,10 +97,16 @@ func (s *session) dispatch(ctx context.Context, command string, args []token) er
 				continue
 			}
 			seen[name] = true
-			if name == "IMAP4rev2" {
-				s.rev2 = true
+			switch name {
+			case "IMAP4rev2":
+				s.rev2, s.utf8 = true, true
+			case "UTF8=ACCEPT":
+				s.utf8 = true
+			case "CONDSTORE":
+				s.condstore = true
+			case "QRESYNC":
+				s.qresync, s.condstore = true, true
 			}
-			s.utf8 = true
 			reply.WriteString(" " + name)
 		}
 		return s.line("* ENABLED%s", reply.String())
@@ -138,7 +152,7 @@ func (s *session) dispatch(ctx context.Context, command string, args []token) er
 		default:
 			return ErrSyntax
 		}
-		if err := s.sync(ctx); err != nil {
+		if err := s.refresh(ctx, command == "FETCH" && s.qresync, false); err != nil {
 			return err
 		}
 	}
@@ -176,7 +190,7 @@ func (s *session) dispatch(ctx context.Context, command string, args []token) er
 		if err := s.expunge(ctx, args, uid); err != nil {
 			return err
 		}
-		return s.sync(ctx)
+		return s.refresh(ctx, false, true)
 	case "FETCH", "STORE", "COPY", "MOVE":
 		if len(args) < 2 || args[0].kind != atom {
 			return ErrSyntax
@@ -187,7 +201,7 @@ func (s *session) dispatch(ctx context.Context, command string, args []token) er
 		}
 		switch command {
 		case "FETCH":
-			return s.fetch(ctx, uids, args[1:], uid)
+			return s.fetch(ctx, uids, args[1:], uid, args[0].value)
 		case "STORE":
 			return s.storeFlags(ctx, uids, args[1:], uid)
 		default:
@@ -240,8 +254,15 @@ func (s *session) validView(v View) error {
 	if v.Box.UIDValidity == 0 || v.Box.UIDNext == 0 || len(v.Entries) > s.cfg.MaxEntries {
 		return ErrLimit
 	}
+	_, versioned := s.store.(ModSeqStore)
+	if versioned && v.Box.HighestModSeq <= 0 {
+		return ErrConflict
+	}
 	var last uint32
 	for _, m := range v.Entries {
+		if versioned && (m.ModSeq <= 0 || m.ModSeq > v.Box.HighestModSeq) {
+			return ErrConflict
+		}
 		if m.UID <= last || m.UID >= v.Box.UIDNext || m.Size < 0 || m.Size > s.cfg.MaxBytes || len(m.Keywords) > 64 {
 			return ErrMessage
 		}
@@ -251,15 +272,20 @@ func (s *session) validView(v View) error {
 }
 
 func (s *session) selectBox(ctx context.Context, args []token, readonly bool) error {
-	if len(args) != 1 {
+	if len(args) < 1 {
 		return ErrSyntax
 	}
-	if s.rev2 && s.selected != nil {
+	_, versioned := s.store.(ModSeqStore)
+	if (s.rev2 || versioned) && s.selected != nil {
 		if e := s.line("* OK [CLOSED] Previous mailbox closed"); e != nil {
 			return e
 		}
 	}
 	s.selected, s.saved = nil, nil
+	opt, err := s.selectOptions(args[1:])
+	if err != nil {
+		return err
+	}
 	b, hasChildren, err := s.lookup(ctx, args[0])
 	if err != nil {
 		return err
@@ -305,12 +331,21 @@ func (s *session) selectBox(ctx context.Context, args []token, readonly bool) er
 		}
 	}
 	s.line("* OK [UIDVALIDITY %d] UID validity", v.Box.UIDValidity)
-	return s.line("* OK [UIDNEXT %d] Next UID", v.Box.UIDNext)
+	if err = s.line("* OK [UIDNEXT %d] Next UID", v.Box.UIDNext); err != nil {
+		return err
+	}
+	if err = s.reconcile(ctx, opt); err != nil {
+		s.selected = nil
+		return err
+	}
+	return nil
 }
 
 // Compare stable UIDs in one pass. EXPUNGE renumbers later entries, so
 // deletions are reported in descending order before any new sequence IDs.
-func (s *session) sync(ctx context.Context) error {
+func (s *session) sync(ctx context.Context) error { return s.refresh(ctx, false, false) }
+
+func (s *session) refresh(ctx context.Context, deferFlags, expunging bool) error {
 	prior := s.selected
 	if prior == nil {
 		return nil
@@ -326,7 +361,7 @@ func (s *session) sync(ctx context.Context) error {
 		return err
 	}
 	if next.Box.ID != prior.Box.ID || next.Box.UIDValidity != prior.Box.UIDValidity ||
-		next.Box.UIDNext < prior.Box.UIDNext || !s.examine && next.Box.ReadOnly {
+		next.Box.UIDNext < prior.Box.UIDNext || next.Box.HighestModSeq < prior.Box.HighestModSeq || !s.examine && next.Box.ReadOnly {
 		return ErrRevoked
 	}
 	var removed, changed []int
@@ -340,10 +375,10 @@ func (s *session) sync(ctx context.Context) error {
 			return ErrRevoked
 		default:
 			after := next.Entries[j]
-			if before.Size != after.Size {
+			if before.Size != after.Size || after.ModSeq < before.ModSeq {
 				return ErrRevoked
 			}
-			if before.Flags != after.Flags || !slices.Equal(before.Keywords, after.Keywords) {
+			if s.condstore && before.ModSeq != after.ModSeq || before.Flags != after.Flags || !slices.Equal(before.Keywords, after.Keywords) {
 				changed = append(changed, j+1)
 			}
 			j++
@@ -353,19 +388,26 @@ func (s *session) sync(ctx context.Context) error {
 	if j < len(next.Entries) && next.Entries[j].UID < prior.Box.UIDNext {
 		return ErrRevoked
 	}
-	for _, n := range slices.Backward(removed) {
-		if err = s.line("* %d EXPUNGE", n); err != nil {
+	if s.qresync && len(removed) > 0 {
+		if expunging {
+			s.code = fmt.Sprintf("[HIGHESTMODSEQ %d] ", next.Box.HighestModSeq)
+		}
+		ids := make([]uint32, len(removed))
+		for i, n := range removed {
+			ids[i] = prior.Entries[n-1].UID
+		}
+		if err = s.line("* VANISHED %s", compact(ids)); err != nil {
 			return err
+		}
+	} else {
+		for _, n := range slices.Backward(removed) {
+			if err = s.line("* %d EXPUNGE", n); err != nil {
+				return err
+			}
 		}
 	}
 	if j < len(next.Entries) {
 		if err = s.line("* %d EXISTS", len(next.Entries)); err != nil {
-			return err
-		}
-	}
-	for _, n := range changed {
-		m := next.Entries[n-1]
-		if err = s.line("* %d FETCH (UID %d FLAGS %s)", n, m.UID, formatFlags(m.Flags, m.Keywords)); err != nil {
 			return err
 		}
 	}
@@ -384,6 +426,21 @@ func (s *session) sync(ctx context.Context) error {
 		s.saved = keep
 	}
 	s.selected = &next
+	s.pendingFlags = changed
+	if deferFlags {
+		return nil
+	}
+	return s.flushFlags()
+}
+
+func (s *session) flushFlags() error {
+	pending := s.pendingFlags
+	s.pendingFlags = nil
+	for _, n := range pending {
+		if err := s.changedFlags(n, s.selected.Entries[n-1]); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -420,6 +477,19 @@ func (s *session) storeFlags(ctx context.Context, uids []uint32, args []token, u
 	if len(args) < 2 {
 		return ErrSyntax
 	}
+	var bound int64
+	conditional := args[0].kind == left
+	if conditional {
+		mods, rest, err := group(args)
+		if err != nil || len(mods) != 2 || mods[0].upper() != "UNCHANGEDSINCE" || len(rest) < 2 {
+			return ErrSyntax
+		}
+		bound, err = modSeq(mods[1], true)
+		if err != nil {
+			return err
+		}
+		args = rest
+	}
 	op := args[0].upper()
 	fields := args[1:]
 	if fields[0].kind == left {
@@ -443,10 +513,24 @@ func (s *session) storeFlags(ctx context.Context, uids []uint32, args []token, u
 	}
 	var err error
 	update.Flags, update.Keywords, err = parseFlags(fields)
-	if err != nil || len(uids) == 0 {
+	if err != nil {
 		return err
 	}
-	rows, err := s.store.StoreFlags(ctx, s.selected.Box.ID, uids, update)
+	if conditional {
+		if err = s.enableCondStore(); err != nil {
+			return err
+		}
+	}
+	if len(uids) == 0 {
+		return nil
+	}
+	var rows []Entry
+	var modified []uint32
+	if conditional {
+		rows, modified, err = s.store.(ModSeqStore).StoreFlagsSince(ctx, s.selected.Box.ID, uids, update, bound)
+	} else {
+		rows, err = s.store.StoreFlags(ctx, s.selected.Box.ID, uids, update)
+	}
 	if err != nil {
 		return err
 	}
@@ -455,8 +539,19 @@ func (s *session) storeFlags(ctx context.Context, uids []uint32, args []token, u
 		if m == nil {
 			return ErrConflict
 		}
-		m.Flags, m.Keywords = row.Flags, row.Keywords
-		if !silent {
+		if err = s.applyFlags(m, row); err != nil {
+			return err
+		}
+		if s.condstore {
+			if silent {
+				err = s.line("* %d FETCH (UID %d MODSEQ (%d))", seq, row.UID, row.ModSeq)
+			} else {
+				err = s.changedFlags(seq, row)
+			}
+			if err != nil {
+				return err
+			}
+		} else if !silent {
 			id := ""
 			if uid {
 				id = fmt.Sprintf("UID %d ", row.UID)
@@ -466,5 +561,5 @@ func (s *session) storeFlags(ctx context.Context, uids []uint32, args []token, u
 			}
 		}
 	}
-	return nil
+	return s.modified(modified, uid)
 }

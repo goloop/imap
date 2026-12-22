@@ -21,7 +21,7 @@ type attribute struct {
 func parseAttribute(v string) (attribute, error) {
 	a := attribute{label: v, peek: true}
 	switch v {
-	case "FLAGS", "UID", "INTERNALDATE", "ENVELOPE", "BODYSTRUCTURE", "BODY", "RFC822.SIZE":
+	case "FLAGS", "UID", "MODSEQ", "INTERNALDATE", "ENVELOPE", "BODYSTRUCTURE", "BODY", "RFC822.SIZE":
 		return a, nil
 	case "RFC822", "RFC822.HEADER", "RFC822.TEXT":
 		a.peek = v == "RFC822.HEADER"
@@ -115,20 +115,74 @@ func attributes(args []token, uid bool) ([]attribute, error) {
 	return parsed, nil
 }
 
-func (s *session) fetch(ctx context.Context, uids []uint32, args []token, uid bool) error {
+type fetchFilter struct {
+	partial  partialRange
+	since    int64
+	vanished bool
+}
+
+func (s *session) filter(args []token, uid bool) (fetchFilter, error) {
+	var out fetchFilter
+	for len(args) > 0 {
+		name := args[0].upper()
+		args = args[1:]
+		switch name {
+		case "PARTIAL":
+			if len(args) == 0 || !uid || out.partial.raw != "" {
+				return out, ErrSyntax
+			}
+			part, err := parsePartial(args[0])
+			if err != nil {
+				return out, err
+			}
+			out.partial = part
+			args = args[1:]
+		case "CHANGEDSINCE":
+			if len(args) == 0 || out.since != 0 {
+				return out, ErrSyntax
+			}
+			n, err := modSeq(args[0], false)
+			if err != nil {
+				return out, err
+			}
+			out.since = n
+			args = args[1:]
+		case "VANISHED":
+			if !s.qresync || !uid || out.vanished {
+				return out, ErrSyntax
+			}
+			out.vanished = true
+		default:
+			return out, ErrSyntax
+		}
+	}
+	if out.vanished && out.since == 0 {
+		return out, ErrSyntax
+	}
+	return out, nil
+}
+
+func include(fields []attribute, name string) []attribute {
+	for _, a := range fields {
+		if a.label == name {
+			return fields
+		}
+	}
+	return append(fields, attribute{label: name, peek: true})
+}
+
+func (s *session) fetch(ctx context.Context, uids []uint32, args []token, uid bool, set string) error {
 	args, modifiers, e := fetchOptions(args)
 	if e != nil {
 		return e
 	}
-	if len(modifiers) > 0 {
-		if !uid || len(modifiers) != 2 || modifiers[0].upper() != "PARTIAL" {
-			return ErrSyntax
-		}
-		p, err := parsePartial(modifiers[1])
-		if err != nil {
-			return err
-		}
-		uids = p.selectIDs(uids)
+	opt, e := s.filter(modifiers, uid)
+	if e != nil {
+		return e
+	}
+	// RFC 9394: choose the requested page before filtering changes.
+	if opt.partial.raw != "" {
+		uids = opt.partial.selectIDs(uids)
 	}
 	fields, e := attributes(args, uid)
 	if e != nil {
@@ -140,6 +194,39 @@ func (s *session) fetch(ctx context.Context, uids []uint32, args []token, uid bo
 				return ErrSyntax
 			}
 		}
+	}
+	if opt.since > 0 {
+		fields = include(fields, "MODSEQ")
+	}
+	for _, a := range fields {
+		if a.label == "MODSEQ" {
+			if e = s.enableCondStore(); e != nil {
+				return e
+			}
+			break
+		}
+	}
+	if opt.vanished && set != "$" {
+		known, err := numbers(set, s.selected.Box.UIDNext-1, false)
+		if err != nil {
+			return err
+		}
+		if err = s.earlier(ctx, resync{known: known, after: opt.since}); err != nil {
+			return err
+		}
+	}
+	if e = s.flushFlags(); e != nil {
+		return e
+	}
+	if opt.since > 0 {
+		filtered := uids[:0]
+		for _, id := range uids {
+			_, m := s.selected.position(id)
+			if m != nil && m.ModSeq > opt.since {
+				filtered = append(filtered, id)
+			}
+		}
+		uids = filtered
 	}
 	batch := s.headers(uids)
 	for i, id := range uids {
@@ -241,7 +328,12 @@ func (s *session) fetchOne(ctx context.Context, seq int, m *Entry, fields []attr
 		if len(updated) != 1 || updated[0].UID != m.UID {
 			return ErrMissing
 		}
-		m.Flags, m.Keywords = updated[0].Flags, updated[0].Keywords
+		if e = s.applyFlags(m, updated[0]); e != nil {
+			return e
+		}
+		if s.condstore {
+			fields = include(include(fields, "UID"), "MODSEQ")
+		}
 		if !flags {
 			fields = append(fields, attribute{label: "FLAGS"})
 		}
@@ -305,6 +397,8 @@ func (s *session) fetchOne(ctx context.Context, seq int, m *Entry, fields []attr
 			value = formatFlags(m.Flags, m.Keywords)
 		case "UID":
 			value = num(m.UID)
+		case "MODSEQ":
+			value = "(" + strconv.FormatInt(m.ModSeq, 10) + ")"
 		case "INTERNALDATE":
 			value = quoted(m.Date.Format("02-Jan-2006 15:04:05 -0700"))
 		case "ENVELOPE":

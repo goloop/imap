@@ -133,6 +133,7 @@ func (s *session) order(ctx context.Context, method string, args []token, uid bo
 		}
 		return s.result(opt, uid, rows)
 	}
+	mod := s.maxModSeq(opt, rows, false)
 	var result strings.Builder
 	result.Grow(len(rows) * 6)
 	var buf [10]byte
@@ -143,7 +144,7 @@ func (s *session) order(ctx context.Context, method string, args []token, uid bo
 		result.WriteByte(' ')
 		result.Write(strconv.AppendUint(buf[:0], uint64(row), 10))
 	}
-	return s.line("* SORT%s", result.String())
+	return s.line("* SORT%s%s", result.String(), modSuffix(mod))
 }
 
 // Only sequence numbers move during the sort. Allocate parallel columns

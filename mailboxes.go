@@ -112,6 +112,11 @@ func (s *session) statusValues(box Mailbox, args []token) (string, error) {
 			n = 0
 		case "UIDNEXT":
 			n = int64(box.UIDNext)
+		case "HIGHESTMODSEQ":
+			if err := s.enableCondStore(); err != nil {
+				return "", err
+			}
+			n = box.HighestModSeq
 		case "UIDVALIDITY":
 			n = int64(box.UIDValidity)
 		case "UNSEEN":
