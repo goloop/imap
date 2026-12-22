@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add UnicodeCasemap for i;unicode-casemap collation (RFC 5051).
+
 - Add optional HeaderStore reads for header-only FETCH and SEARCH. Skip MIME traversal for message header conditions.
 
 - Let the client negotiate IMAP4rev2 and mandatory STARTTLS. Bound expanded UID sets.

@@ -72,3 +72,26 @@ func validateAppend(ctx context.Context, file io.ReaderAt, size int64, internati
 	}
 	return check(root)
 }
+
+// UnicodeCasemap builds an i;unicode-casemap comparison key from UTF-8
+// (RFC 5051 section 2). Compare keys in byte order. Invalid UTF-8 falls
+// back to the original octets. Decode other character sets first.
+func UnicodeCasemap(s string) string {
+	if !utf8.ValidString(s) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		r = unicode.ToTitle(r)
+		if r < utf8.RuneSelf {
+			b.WriteByte(byte(r))
+		} else {
+			// Decompose each titlecased code point on its own. Applying
+			// normalization to the whole string would reorder marks across
+			// boundaries or insert a stream-safe combining grapheme joiner.
+			b.WriteString(norm.NFKD.String(string(r)))
+		}
+	}
+	return b.String()
+}

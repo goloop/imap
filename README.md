@@ -11,6 +11,7 @@ IMAP client and server for Go with implicit TLS, UID-based storage, IDLE and str
 - Fetch envelopes, body structures, headers, MIME parts and byte ranges without loading whole blobs into RAM.
 - Read decoded attachment sizes and byte ranges with the IMAP4rev2 BINARY fetch items.
 - Batch exact headers through an optional HeaderStore for search and envelope fetches.
+- Build i;unicode-casemap sort keys for multilingual text with RFC 5051 octet fallback.
 - Support nested SEARCH, ESEARCH and saved results, STORE, IDLE, special-use folders and international mailbox names.
 - List subscriptions and matching descendants, with counts and byte sizes in the same request.
 - Read incrementally over verified implicit TLS or mandatory STARTTLS. Optionally negotiate IMAP4rev2.

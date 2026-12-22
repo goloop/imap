@@ -6,6 +6,13 @@ Configure `Server.TLSConfig` with a certificate or GetCertificate. Pass a raw TC
 
 Each successful login must return an independent Store. Resolve access for each operation. Use ErrRevoked to end a session immediately, including during IDLE. Never log credentials, wire commands or literal data. Set TempDir to private storage with a size limit. APPEND and client FETCH may spool temporary data there. MaxBytes defaults to 25 MiB, MaxEntries to 250000 per view and MaxConnections to 100 per listener. Tune the aggregate memory and disk budget before serving large folders.
 
+## Text comparison
+
+Pass decoded UTF-8 to `UnicodeCasemap`, then compare the resulting keys as
+octets. The function follows RFC 5051 by titlecasing and decomposing one
+code point at a time. Invalid UTF-8 keeps the original bytes. This is a
+comparison key, unsuitable for displaying text or identifying mailboxes.
+
 ## Session modes
 
 An authenticated client uses IMAP4rev1 until it sends `ENABLE IMAP4rev2`.
