@@ -23,6 +23,11 @@ type Server struct {
 	MaxBytes       int64
 	MaxConnections int
 	MaxEntries     int
+	// BaseSubject receives a decoded UTF-8 subject. It implements RFC 5256
+	// section 2.1 and reports whether a reply or forward marker was found.
+	// A nil function leaves SORT and THREAD disabled. A server can share
+	// this function with its message index and other protocol adapters.
+	BaseSubject    func(string) (string, bool)
 	PollInterval   time.Duration
 	CommandTimeout time.Duration
 	TempDir        string
@@ -250,6 +255,10 @@ var (
 
 func (s *session) capabilities() string {
 	caps := "IMAP4rev1 ID ENABLE UTF8=ACCEPT LITERAL- NAMESPACE UIDPLUS MOVE UNSELECT IDLE SPECIAL-USE ESEARCH SEARCHRES CHILDREN LIST-EXTENDED LIST-STATUS STATUS=SIZE"
+	caps += " I18NLEVEL=1"
+	if s.cfg.BaseSubject != nil {
+		caps += " SORT SORT=DISPLAY THREAD=ORDEREDSUBJECT THREAD=REFERENCES"
+	}
 	if !s.cfg.DisableRev2 {
 		caps += " IMAP4rev2"
 	}

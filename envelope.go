@@ -25,7 +25,7 @@ func nstring(v string, unicode bool) string {
 func addresses(raw []string, unicode bool) string {
 	var result strings.Builder
 	for _, v := range raw {
-		list, err := mail.ParseAddressList(v)
+		list, err := (&mail.AddressParser{WordDecoder: &mime.WordDecoder{CharsetReader: charsetReader}}).ParseList(v)
 		if err != nil {
 			continue
 		}

@@ -77,6 +77,9 @@ func validateAppend(ctx context.Context, file io.ReaderAt, size int64, internati
 // (RFC 5051 section 2). Compare keys in byte order. Invalid UTF-8 falls
 // back to the original octets. Decode other character sets first.
 func UnicodeCasemap(s string) string {
+	if ascii(s) {
+		return strings.ToUpper(s)
+	}
 	if !utf8.ValidString(s) {
 		return s
 	}

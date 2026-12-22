@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
-	"mime"
 	"mime/quotedprintable"
 	"net/mail"
 	"slices"
@@ -102,7 +101,7 @@ func (q *query) term() (string, error) {
 	if e != nil || !utf8.ValidString(v) {
 		return "", ErrSyntax
 	}
-	return strings.ToLower(v), nil
+	return v, nil
 }
 
 func (q *query) and(depth int) (predicate, error) {
@@ -235,14 +234,15 @@ func (q *query) key(depth int) (predicate, error) {
 		if e != nil {
 			return nil, e
 		}
+		needle := newNeedle(value)
 		return func(r *searchRecord) bool {
 			if key == "TEXT" || key == "BODY" {
 				m := r.index()
-				return m != nil && containsText(m, value, key == "TEXT")
+				return m != nil && needle.containsText(m, key == "TEXT")
 			}
 			if m := r.header(); m != nil {
 				for _, v := range m.fields.Values(field) {
-					if strings.Contains(strings.ToLower(decodeHeader(v)), value) {
+					if needle.header("", v) {
 						return true
 					}
 				}
@@ -280,62 +280,42 @@ func (q *query) key(depth int) (predicate, error) {
 	}
 }
 
-func decodeHeader(v string) string {
-	text, err := (&mime.WordDecoder{CharsetReader: charsetReader}).DecodeHeader(v)
-	if err != nil {
-		return v
-	}
-	return text
+func containsText(part *body, needle string, header bool) bool {
+	return newNeedle(needle).containsText(part, header)
 }
 
-func containsText(part *body, needle string, header bool) bool {
+func (needle textNeedle) containsText(part *body, header bool) bool {
 	if header {
 		for k, values := range part.fields {
 			for _, value := range values {
-				if strings.Contains(strings.ToLower(k+": "+decodeHeader(value)), needle) {
+				if needle.header(k+": ", value) {
 					return true
 				}
 			}
 		}
 	}
 	for _, child := range part.parts {
-		if containsText(child, needle, true) {
+		if needle.containsText(child, true) {
 			return true
 		}
 	}
 	if part.embedded != nil {
-		return containsText(part.embedded, needle, true)
+		return needle.containsText(part.embedded, true)
 	}
 	if part.major != "TEXT" {
 		return false
 	}
-	var reader io.Reader = part.payload.reader()
-	switch part.cte {
-	case "BASE64":
-		reader = base64.NewDecoder(base64.StdEncoding, reader)
-	case "QUOTED-PRINTABLE":
-		reader = quotedprintable.NewReader(reader)
-	}
-	if converted, err := charsetReader(part.params["charset"], reader); err == nil {
-		reader = converted
-	}
-	// Search across chunk boundaries without retaining a large decoded part.
-	stream := make([]byte, 32*1024)
-	tail := ""
-	for {
-		n, e := reader.Read(stream)
-		if n > 0 {
-			block := tail + string(stream[:n])
-			if strings.Contains(strings.ToLower(block), needle) {
-				return true
-			}
-			start := max(0, len(block)-4*len(needle)-utf8.UTFMax)
-			tail = block[start:]
+	open := func() io.Reader {
+		var reader io.Reader = part.payload.reader()
+		switch part.cte {
+		case "BASE64":
+			reader = base64.NewDecoder(base64.StdEncoding, reader)
+		case "QUOTED-PRINTABLE":
+			reader = quotedprintable.NewReader(reader)
 		}
-		if e != nil {
-			return false
-		}
+		return reader
 	}
+	return needle.stream(open, part.params["charset"])
 }
 
 func matchesSaved(r *searchRecord) bool {
@@ -451,7 +431,35 @@ func (s *session) search(ctx context.Context, args []token, uid bool) (failure e
 		unicodeTerms = strings.EqualFold(args[1].value, "UTF-8")
 		args = args[2:]
 	}
-	if !unicodeTerms && slices.ContainsFunc(args, func(t token) bool { return t.kind == quote && !ascii(t.value) }) {
+	var found, saved []uint32
+	err = s.visit(ctx, args, unicodeTerms, func(r *searchRecord) error {
+		found = append(found, r.number(uid))
+		if opt.save {
+			saved = append(saved, r.entry.UID)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if opt.save {
+		s.saved = opt.saved(saved)
+	}
+	return s.result(opt, uid, found)
+}
+
+func (r *searchRecord) number(uid bool) uint32 {
+	if uid {
+		return r.entry.UID
+	}
+	return r.sequence
+}
+
+// visit runs the shared SEARCH grammar on the selected snapshot. The
+// callback may use a header or an already parsed body while the immutable
+// file is open. The selection never advances during a non-UID traversal.
+func (s *session) visit(ctx context.Context, args []token, unicodeTerms bool, fn func(*searchRecord) error) error {
+	if !unicodeTerms && slices.ContainsFunc(args, func(t token) bool { return (t.kind == quote || t.kind == literal) && !ascii(t.value) }) {
 		return ErrSyntax
 	}
 	q := query{rest: args, view: s.selected, rev2: s.rev2}
@@ -460,13 +468,17 @@ func (s *session) search(ctx context.Context, args []token, uid bool) (failure e
 		return ErrSyntax
 	}
 	batch := s.headers(nil)
-	var found, saved []uint32
+	// The current record is borrowed only during this iteration.
+	r := new(searchRecord)
 	for i, m := range s.selected.Entries {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		r := searchRecord{ctx: ctx, session: s, entry: m, batch: batch, sequence: uint32(i + 1)}
-		ok := test(&r)
+		*r = searchRecord{ctx: ctx, session: s, entry: m, batch: batch, sequence: uint32(i + 1)}
+		var visitErr error
+		if test(r) && r.err == nil {
+			visitErr = fn(r)
+		}
 		if r.file != nil {
 			r.file.Close()
 		}
@@ -476,19 +488,9 @@ func (s *session) search(ctx context.Context, args []token, uid bool) (failure e
 		if r.err != nil {
 			return r.err
 		}
-		if ok {
-			n := r.sequence
-			if uid {
-				n = m.UID
-			}
-			found = append(found, n)
-			if opt.save {
-				saved = append(saved, m.UID)
-			}
+		if visitErr != nil {
+			return visitErr
 		}
 	}
-	if opt.save {
-		s.saved = opt.saved(saved)
-	}
-	return s.result(opt, uid, found)
+	return nil
 }

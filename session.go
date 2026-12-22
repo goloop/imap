@@ -13,7 +13,11 @@ import (
 func (s *session) dispatch(ctx context.Context, command string, args []token) error {
 	// Some IMAP4rev1 clients quote search strings after explicitly
 	// declaring CHARSET UTF-8. Validate that exception inside search.
-	searchCommand := command == "SEARCH" || command == "UID" && len(args) > 0 && args[0].upper() == "SEARCH"
+	name := command
+	if name == "UID" && len(args) > 0 {
+		name = args[0].upper()
+	}
+	searchCommand := name == "SEARCH" || name == "SORT" || name == "THREAD"
 	for _, t := range args {
 		if t.kind == quote && (!utf8.ValidString(t.value) || !s.utf8 && !searchCommand && !ascii(t.value)) {
 			return ErrSyntax
@@ -130,7 +134,7 @@ func (s *session) dispatch(ctx context.Context, command string, args []token) er
 		}
 		command, args = args[0].upper(), args[1:]
 		switch command {
-		case "FETCH", "SEARCH", "STORE", "MOVE", "COPY", "EXPUNGE":
+		case "FETCH", "SEARCH", "SORT", "THREAD", "STORE", "MOVE", "COPY", "EXPUNGE":
 		default:
 			return ErrSyntax
 		}
@@ -157,6 +161,11 @@ func (s *session) dispatch(ctx context.Context, command string, args []token) er
 		return nil
 	case "SEARCH":
 		return s.search(ctx, args, uid)
+	case "SORT", "THREAD":
+		if s.cfg.BaseSubject == nil {
+			return ErrSyntax
+		}
+		return s.order(ctx, command, args, uid)
 	case "EXPUNGE":
 		if s.examine {
 			return ErrDenied

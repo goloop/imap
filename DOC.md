@@ -78,7 +78,7 @@ does not mark that message as seen. No binary APPEND is advertised.
 
 ## Scope
 
-The server supports IMAP4rev1, IMAP4rev2, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES, LIST-EXTENDED, LIST-STATUS, CHILDREN, STATUS=SIZE and SPECIAL-USE. It supports US-ASCII and UTF-8 searches. Recent is reported as zero in IMAP4rev1. The client uses IMAP4rev1 by default. CONDSTORE, QRESYNC, SORT, THREAD, server-side STARTTLS and OAuth are outside the advertised profile. Use interoperable test fixtures and verify your target clients before rollout.
+The server supports IMAP4rev1, IMAP4rev2, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES, LIST-EXTENDED, LIST-STATUS, CHILDREN, STATUS=SIZE and SPECIAL-USE. It supports US-ASCII and UTF-8 searches. Recent is reported as zero in IMAP4rev1. The client uses IMAP4rev1 by default. CONDSTORE, QRESYNC, server-side STARTTLS and OAuth are outside the advertised profile. Use interoperable test fixtures and verify your target clients before rollout.
 
 ## Optional header batches
 
@@ -91,3 +91,30 @@ A storage error stops the command. Do not return normalized titles,
 reformatted addresses, or MIME part headers here. A query on flags or
 size alone never needs a batch. Body searches and message content always
 use Open. Fetching a header without PEEK keeps normal Seen semantics.
+
+## Ordering and conversations
+
+The server advertises I18NLEVEL=1. SEARCH compares transfer-decoded text
+with UnicodeCasemap. If character conversion fails, the comparison uses
+the original decoded octets. Unknown character sets sort after UTF-8.
+
+To enable RFC 5256 and RFC 5957, set Server.BaseSubject to a thread-safe
+function implementing RFC 5256 section 2.1. The server first decodes
+the MIME subject. The function returns the base subject and whether it
+removed a reply or forwarding marker. For example, an application using
+github.com/goloop/message can assign `srv.BaseSubject = message.BaseSubject`.
+Leave it nil to omit these capabilities.
+
+- `UID SORT (DISPLAYFROM REVERSE DATE) UTF-8 UNSEEN` orders unread mail
+  by the displayed name, then by sent date. The last tie breaker always
+  preserves sequence order. ARRIVAL and SIZE use the selected view.
+- `THREAD ORDEREDSUBJECT UTF-8 ALL` groups equal base subjects and returns
+  sequence numbers in chronological order, one level below each root.
+- `UID THREAD REFERENCES UTF-8 ALL` uses normalized, case-sensitive IDs.
+  An absent ancestor can group siblings. Duplicate IDs, cycles and
+  truncated reference chains do not duplicate messages in the result.
+
+A sort or threading request has a 64 MiB budget for retained text and
+index entries in addition to the selected view. REFERENCES accepts up
+to 2048 IDs per message and bounds link traversal independently. Requests
+over these limits return ErrLimit without a partial response.

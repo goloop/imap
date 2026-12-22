@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Support SORT, SORT=DISPLAY, THREAD=REFERENCES and THREAD=ORDEREDSUBJECT with Server.BaseSubject.
+- Apply I18NLEVEL=1 to header and body searches. Match across UTF-8 stream boundaries and fall back to octets for an unknown character set.
+
 - Add UnicodeCasemap for i;unicode-casemap collation (RFC 5051).
 
 - Add optional HeaderStore reads for header-only FETCH and SEARCH. Skip MIME traversal for message header conditions.

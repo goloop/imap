@@ -210,7 +210,7 @@ func serveBackend(t *testing.T, wrap func(*backend) Store) (string, ClientOption
 	}
 	b := fixture()
 	temp := t.TempDir()
-	srv := Server{TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}}, PollInterval: 10 * time.Millisecond, TempDir: temp,
+	srv := Server{BaseSubject: fixtureBaseSubject, TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}}, PollInterval: 10 * time.Millisecond, TempDir: temp,
 		Authenticate: func(_ context.Context, _ net.Addr, user, pwd string) (Store, error) {
 			if user != "user" || pwd != "pass" {
 				return nil, ErrDenied
