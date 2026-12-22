@@ -14,6 +14,18 @@
 
 ## Клієнт
 
+ClientOptions.PreferRev2 вмикає узгодження IMAP4rev2 після входу.
+Викличте Rev2 після Login, щоб дізнатися результат. ClientOptions.MaxUIDs
+обмежує кількість UID у відповіді на один запит пошуку після розгортання
+діапазонів. Типове значення 1000000. Виклик Capabilities отримує поточні
+можливості сервера.
+
+Для старого сервера на порту 143 задайте ClientOptions.StartTLS. Dial
+повертає клієнта після обов'язкового переходу на TLS та перевірки
+сертифіката. Можливості сервера перевіряються повторно всередині TLS.
+Не переходьте на незахищений канал. Serve приймає підключення з TLS
+від початку.
+
 Викличте `Dial(ctx, "mail.example.org:993", ClientOptions{})`, Login, List і Select. Зберігайте UIDValidity разом з останнім обробленим UID. UIDs повертає збіги від заданої межі. Зчитайте або скопіюйте дані Fetch у межах зворотного виклику. Для паралельної роботи й команд з IDLE використовуйте друге з'єднання. Після скасування або помилки транспорту закрийте клієнт. Додайте власний центр сертифікації через tls.Config.RootCAs.
 
 ## Пошук
@@ -60,4 +72,4 @@ Mailbox. Deleted рахує позначені для видалення лис�
 
 ## Межі
 
-Сервер підтримує IMAP4rev1, IMAP4rev2, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES, LIST-EXTENDED, LIST-STATUS, CHILDREN, STATUS=SIZE та SPECIAL-USE. Пошук підтримує US-ASCII і UTF-8. В IMAP4rev1 Recent дорівнює нулю. Клієнт типово працює з IMAP4rev1. CONDSTORE, QRESYNC, SORT, THREAD, STARTTLS і OAuth поза цим профілем. Перед запуском перевірте потрібні клієнти.
+Сервер підтримує IMAP4rev1, IMAP4rev2, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES, LIST-EXTENDED, LIST-STATUS, CHILDREN, STATUS=SIZE та SPECIAL-USE. Пошук підтримує US-ASCII і UTF-8. В IMAP4rev1 Recent дорівнює нулю. Клієнт типово працює з IMAP4rev1. CONDSTORE, QRESYNC, SORT, THREAD, серверний STARTTLS і OAuth поза цим профілем. Перед запуском перевірте потрібні клієнти.

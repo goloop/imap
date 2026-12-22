@@ -11,15 +11,16 @@ import (
 )
 
 var (
-	ErrSyntax   = errors.New("imap: invalid command")
-	ErrMissing  = errors.New("imap: object not found")
-	ErrDenied   = errors.New("imap: permission denied")
-	ErrConflict = errors.New("imap: conflicting operation")
-	ErrRevoked  = errors.New("imap: session revoked")
-	ErrQuota    = errors.New("imap: quota exceeded")
-	ErrLimit    = errors.New("imap: request limit exceeded")
-	ErrMessage  = errors.New("imap: invalid message")
-	ErrClosed   = errors.New("imap: connection closed")
+	ErrTLSRequired = errors.New("imap: verified TLS is required")
+	ErrSyntax      = errors.New("imap: invalid command")
+	ErrMissing     = errors.New("imap: object not found")
+	ErrDenied      = errors.New("imap: permission denied")
+	ErrConflict    = errors.New("imap: conflicting operation")
+	ErrRevoked     = errors.New("imap: session revoked")
+	ErrQuota       = errors.New("imap: quota exceeded")
+	ErrLimit       = errors.New("imap: request limit exceeded")
+	ErrMessage     = errors.New("imap: invalid message")
+	ErrClosed      = errors.New("imap: connection closed")
 )
 
 // Flags are persistent system flags. Recent is never client-settable.

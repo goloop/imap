@@ -29,6 +29,17 @@ Resolve writes using the UIDs supplied by the server inside a transaction. Apply
 
 ## Client
 
+Use ClientOptions.PreferRev2 to negotiate IMAP4rev2 after authentication.
+Call Rev2 after Login to check the result. ClientOptions.MaxUIDs bounds
+the size of a single expanded UID search result. It defaults to 1000000.
+Call Capabilities to refresh the server's current capabilities.
+
+For an existing account on port 143, set ClientOptions.StartTLS. Dial
+requires a successful upgrade and a verified TLS certificate before
+returning. It discards pre-upgrade capabilities and queries again over
+TLS. Never fall back to a cleartext session. Serve accepts implicit TLS
+only.
+
 Call `Dial(ctx, "mail.example.org:993", ClientOptions{})`, then Login, List and Select. Track UIDValidity alongside the highest completed UID. UIDs returns matches at or above a checkpoint. Fetch passes the literal to a synchronous callback. Consume or copy the reader during the call. Use a separate connection for concurrent work, including from IDLE callbacks. Close the connection on cancellation or a transport error. Install private CA roots with tls.Config.RootCAs.
 
 ## Search
@@ -60,4 +71,4 @@ does not mark that message as seen. No binary APPEND is advertised.
 
 ## Scope
 
-The server supports IMAP4rev1, IMAP4rev2, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES, LIST-EXTENDED, LIST-STATUS, CHILDREN, STATUS=SIZE and SPECIAL-USE. It supports US-ASCII and UTF-8 searches. Recent is reported as zero in IMAP4rev1. The client uses IMAP4rev1 by default. CONDSTORE, QRESYNC, SORT, THREAD, STARTTLS and OAuth are outside the advertised profile. Use interoperable test fixtures and verify your target clients before rollout.
+The server supports IMAP4rev1, IMAP4rev2, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES, LIST-EXTENDED, LIST-STATUS, CHILDREN, STATUS=SIZE and SPECIAL-USE. It supports US-ASCII and UTF-8 searches. Recent is reported as zero in IMAP4rev1. The client uses IMAP4rev1 by default. CONDSTORE, QRESYNC, SORT, THREAD, server-side STARTTLS and OAuth are outside the advertised profile. Use interoperable test fixtures and verify your target clients before rollout.

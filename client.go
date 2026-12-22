@@ -10,9 +10,11 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,9 +25,17 @@ type ClientOptions struct {
 	MaxBytes  int64
 	TempDir   string
 	Timeout   time.Duration
+	// StartTLS selects a mandatory verified TLS upgrade, normally on port
+	// 143. The default is implicit TLS. Neither mode permits plain login.
+	StartTLS bool
+	// PreferRev2 enables IMAP4rev2 after Login when the server advertises
+	// it. Otherwise use IMAP4rev1 with modified UTF-7 mailbox paths.
+	PreferRev2 bool
+	// MaxUIDs bounds expanded SEARCH results. The default is one million.
+	MaxUIDs int
 }
 
-// Client serializes commands. Close can interrupt any call. Callbacks must
+// Complete Login before issuing other commands. Client serializes commands. Close can interrupt any call. Callbacks must
 // return before another command can be issued on the same connection.
 type Client struct {
 	conn net.Conn
@@ -34,9 +44,10 @@ type Client struct {
 	mu   sync.Mutex
 	next uint64
 	opts ClientOptions
+	rev2 atomic.Bool
 }
 
-// Dial opens an implicit TLS connection, normally on port 993.
+// Dial opens an authenticated TLS channel, by default on the implicit TLS port.
 func Dial(ctx context.Context, addr string, opts ClientOptions) (*Client, error) {
 	cfg := &tls.Config{}
 	if opts.TLSConfig != nil {
@@ -52,17 +63,39 @@ func Dial(ctx context.Context, addr string, opts ClientOptions) (*Client, error)
 	if opts.Timeout <= 0 {
 		opts.Timeout = 3 * time.Minute
 	}
-	d := tls.Dialer{Config: cfg, NetDialer: &net.Dialer{Timeout: opts.Timeout}}
-	conn, e := d.DialContext(ctx, "tcp", addr)
+	if opts.MaxUIDs <= 0 {
+		opts.MaxUIDs = 1_000_000
+	}
+	d := &net.Dialer{Timeout: opts.Timeout}
+	var conn net.Conn
+	var e error
+	if opts.StartTLS {
+		if cfg.ServerName == "" {
+			cfg.ServerName, _, e = net.SplitHostPort(addr)
+			if e != nil || cfg.ServerName == "" {
+				return nil, ErrSyntax
+			}
+		}
+		conn, e = d.DialContext(ctx, "tcp", addr)
+	} else {
+		conn, e = (&tls.Dialer{Config: cfg, NetDialer: d}).DialContext(ctx, "tcp", addr)
+	}
 	if e != nil {
 		return nil, e
 	}
 	c := &Client{conn: conn, opts: opts, r: bufio.NewReaderSize(conn, maxLine), w: bufio.NewWriterSize(conn, 32*1024)}
-	defer c.deadline(ctx)()
+	stop := c.deadline(ctx)
 	greeting, e := wireLine(c.r)
+	stop()
 	if e != nil || !strings.HasPrefix(strings.ToUpper(greeting), "* OK ") {
 		conn.Close()
 		return nil, ErrClosed
+	}
+	if opts.StartTLS {
+		if err := c.upgrade(ctx, cfg); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
 	}
 	return c, nil
 }
@@ -158,6 +191,13 @@ type reply struct {
 func (c *Client) readReply(line string, consume func(reply) error) error {
 	if consume == nil {
 		return nil
+	}
+	if strings.HasPrefix(strings.ToUpper(line), "* ESEARCH") {
+		fields, e := tokens(line, nil)
+		if e != nil {
+			return e
+		}
+		return consume(reply{line: line, args: fields})
 	}
 	if strings.HasPrefix(strings.ToUpper(line), "* SEARCH") {
 		return consume(reply{line: line})
@@ -279,18 +319,33 @@ func (c *Client) Login(ctx context.Context, user, password string) error {
 	if user == "" || password == "" || !safe(user) || !safe(password) {
 		return ErrSyntax
 	}
-	if !ascii(user) || !ascii(password) {
-		auth := base64.StdEncoding.EncodeToString([]byte("\x00" + user + "\x00" + password))
-		_, err := c.run(ctx, "AUTHENTICATE PLAIN", func() error { return c.send(auth) }, nil)
-		return err
+	usePlain := !ascii(user) || !ascii(password)
+	if c.opts.PreferRev2 {
+		caps, err := c.Capabilities(ctx)
+		if err != nil {
+			return err
+		}
+		usePlain = usePlain || slices.Contains(caps, "AUTH=PLAIN")
+		if !usePlain && slices.Contains(caps, "LOGINDISABLED") {
+			return ErrDenied
+		}
 	}
-	_, err := c.run(ctx, "LOGIN "+quoted(user)+" "+quoted(password), nil, nil)
+	var err error
+	if usePlain {
+		auth := base64.StdEncoding.EncodeToString([]byte("\x00" + user + "\x00" + password))
+		_, err = c.run(ctx, "AUTHENTICATE PLAIN", func() error { return c.send(auth) }, nil)
+	} else {
+		_, err = c.run(ctx, "LOGIN "+quoted(user)+" "+quoted(password), nil, nil)
+	}
+	if err == nil && c.opts.PreferRev2 {
+		err = c.negotiate(ctx)
+	}
 	return err
 }
 
 func (c *Client) Noop(ctx context.Context) error { _, err := c.run(ctx, "NOOP", nil, nil); return err }
 
-// List returns selectable folders. Names are decoded from modified UTF-7.
+// List returns selectable folders in the negotiated name encoding.
 func (c *Client) List(ctx context.Context) ([]Mailbox, error) {
 	var result []Mailbox
 	_, e := c.run(ctx, `LIST "" "*"`, nil, func(r reply) error {
@@ -301,9 +356,14 @@ func (c *Client) List(ctx context.Context) ([]Mailbox, error) {
 		if err != nil || len(rest) < 2 {
 			return ErrSyntax
 		}
-		name, err := DecodeMailbox(rest[1].value)
-		if err != nil {
-			return err
+		name := rest[1].value
+		if !c.Rev2() {
+			name, err = DecodeMailbox(name)
+			if err != nil {
+				return err
+			}
+		} else if !ValidMailboxName(name) {
+			return ErrSyntax
 		}
 		m := Mailbox{Name: name}
 		for _, attr := range attrs {
@@ -331,7 +391,7 @@ func (c *Client) Select(ctx context.Context, name string, readonly bool) (Mailbo
 	if readonly {
 		cmd = "EXAMINE"
 	}
-	code, err := c.run(ctx, cmd+" "+quoted(EncodeMailbox(name)), nil, func(r reply) error {
+	code, err := c.run(ctx, cmd+" "+c.path(name), nil, func(r reply) error {
 		if len(r.args) == 3 && r.args[2].upper() == "EXISTS" {
 			n, e := decimal(r.args[1].value, true)
 			box.Messages = n
@@ -367,22 +427,49 @@ func (c *Client) Select(ctx context.Context, name string, readonly bool) (Mailbo
 func (c *Client) UIDs(ctx context.Context, first uint32) ([]uint32, error) {
 	first = max(1, first)
 	var ids []uint32
+	seen := false
 	_, e := c.run(ctx, "UID SEARCH UID "+num(first)+":*", nil, func(r reply) error {
+		if len(r.args) >= 2 && r.args[1].upper() == "ESEARCH" {
+			if len(r.args) > 2 && r.args[2].kind == left {
+				tag, _, e := group(r.args[2:])
+				if e != nil || len(tag) != 2 || tag[1].value != fmt.Sprintf("G%06d", c.next) {
+					return ErrSyntax
+				}
+			}
+			seen = true
+			result, err := searchUIDs(r.args[2:], first, c.opts.MaxUIDs-len(ids))
+			if err != nil {
+				return err
+			}
+			ids = append(ids, result...)
+			return nil
+		}
 		if !strings.HasPrefix(strings.ToUpper(r.line), "* SEARCH") {
 			return nil
 		}
+		seen = true
 		for _, v := range strings.Fields(r.line[8:]) {
 			n, e := decimal(v, false)
 			if e != nil {
 				return e
 			}
 			if n >= first {
+				if len(ids) >= c.opts.MaxUIDs {
+					return ErrLimit
+				}
 				ids = append(ids, n)
 			}
 		}
 		return nil
 	})
-	return ids, e
+	if e == nil && !seen {
+		return nil, ErrSyntax
+	}
+	if e != nil {
+		return nil, e
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids), nil
 }
 
 // Fetch delivers UID data one message at a time without setting Seen.
@@ -470,7 +557,7 @@ func (c *Client) Append(ctx context.Context, box string, d Delivery) (uint32, er
 	if !validName(box) || d.Size < 1 || d.Size > c.opts.MaxBytes || d.Body == nil {
 		return 0, ErrSyntax
 	}
-	cmd := "APPEND " + quoted(EncodeMailbox(box)) + " " + formatFlags(d.Flags, d.Keywords)
+	cmd := "APPEND " + c.path(box) + " " + formatFlags(d.Flags, d.Keywords)
 	if !d.Date.IsZero() {
 		cmd += " " + quoted(d.Date.Format("02-Jan-2006 15:04:05 -0700"))
 	}
@@ -613,7 +700,7 @@ func (c *Client) Copy(ctx context.Context, ids []uint32, dest string, move bool)
 	if move {
 		cmd = "UID MOVE "
 	}
-	_, err := c.run(ctx, cmd+compact(ids)+" "+quoted(EncodeMailbox(dest)), nil, nil)
+	_, err := c.run(ctx, cmd+compact(ids)+" "+c.path(dest), nil, nil)
 	return err
 }
 

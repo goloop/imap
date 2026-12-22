@@ -23,6 +23,8 @@ func (s *session) dispatch(ctx context.Context, command string, args []token) er
 		return ErrSyntax
 	}
 	switch command {
+	case "STARTTLS":
+		return ErrSyntax // This listener is already inside TLS.
 	case "CAPABILITY":
 		if len(args) != 0 {
 			return ErrSyntax

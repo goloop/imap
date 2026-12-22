@@ -12,7 +12,7 @@ IMAP client and server for Go with implicit TLS, UID-based storage, IDLE and str
 - Read decoded attachment sizes and byte ranges with the IMAP4rev2 BINARY fetch items.
 - Support nested SEARCH, ESEARCH and saved results, STORE, IDLE, special-use folders and international mailbox names.
 - List subscriptions and matching descendants, with counts and byte sizes in the same request.
-- Use the client for incremental reads with a verified server certificate.
+- Read incrementally over verified implicit TLS or mandatory STARTTLS. Optionally negotiate IMAP4rev2.
 
 ## Installation
 

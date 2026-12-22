@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Let the client negotiate IMAP4rev2 and mandatory STARTTLS. Bound expanded UID sets.
+
 - Accept UTF-8 quoted search terms from IMAP4rev1 clients declaring CHARSET UTF-8.
 
 - Negotiate IMAP4rev2 and UTF8=ACCEPT separately. Check international APPEND headers, NFC mailbox paths and UTF-8 credentials.
