@@ -107,6 +107,8 @@ type session struct {
 	utf8     bool
 	failures int
 	code     string
+	tag      string
+	saved    []uint32 // sorted UIDs from the last SEARCH RETURN (SAVE)
 }
 
 func (srv Server) serve(ctx context.Context, c net.Conn) error {
@@ -180,7 +182,7 @@ func (srv Server) serve(ctx context.Context, c net.Conn) error {
 		deadline := time.Now().Add(op)
 		_ = conn.SetDeadline(deadline)
 		work, cancel := context.WithDeadline(ctx, deadline)
-		s.code = ""
+		s.tag, s.code = tag, ""
 		err = s.dispatch(work, cmd, args[2:])
 		cancel()
 		release(args)
@@ -241,7 +243,7 @@ var (
 )
 
 func (s *session) capabilities() string {
-	caps := "IMAP4rev1 ID ENABLE UTF8=ACCEPT LITERAL- NAMESPACE UIDPLUS MOVE UNSELECT IDLE SPECIAL-USE"
+	caps := "IMAP4rev1 ID ENABLE UTF8=ACCEPT LITERAL- NAMESPACE UIDPLUS MOVE UNSELECT IDLE SPECIAL-USE ESEARCH SEARCHRES"
 	if s.store == nil {
 		caps += " AUTH=PLAIN SASL-IR"
 	}

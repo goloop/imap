@@ -16,6 +16,14 @@
 
 Викличте `Dial(ctx, "mail.example.org:993", ClientOptions{})`, Login, List і Select. Зберігайте UIDValidity разом з останнім обробленим UID. UIDs повертає збіги від заданої межі. Зчитайте або скопіюйте дані Fetch у межах зворотного виклику. Для паралельної роботи й команд з IDLE використовуйте друге з'єднання. Після скасування або помилки транспорту закрийте клієнт. Додайте власний центр сертифікації через tls.Config.RootCAs.
 
+## Пошук
+
+Команда `UID SEARCH RETURN (COUNT ALL SAVE) UNSEEN` повертає кількість
+і діапазони UID непрочитаних листів. Повторно використовуйте вибірку
+через `UID FETCH $ FLAGS` без переліку діапазонів. Окремий SAVE пропускає
+нетеговану відповідь. Збережена вибірка належить сеансу, відстежує UID
+при вилученні листів і скидається після успішного SELECT або EXAMINE.
+
 ## Межі
 
-Сервер оголошує IMAP4rev1, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE та SPECIAL-USE. Пошук підтримує US-ASCII і UTF-8. Recent дорівнює нулю. IMAP4rev2, CONDSTORE, QRESYNC, SORT, THREAD, STARTTLS і OAuth поза цим профілем. Перед запуском перевірте потрібні клієнти.
+Сервер оголошує IMAP4rev1, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES та SPECIAL-USE. Пошук підтримує US-ASCII і UTF-8. Recent дорівнює нулю. IMAP4rev2, CONDSTORE, QRESYNC, SORT, THREAD, STARTTLS і OAuth поза цим профілем. Перед запуском перевірте потрібні клієнти.

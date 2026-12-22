@@ -118,7 +118,7 @@ func (s *session) dispatch(ctx context.Context, command string, args []token) er
 				return err
 			}
 		}
-		s.selected = nil
+		s.selected, s.saved = nil, nil
 		return nil
 	case "SEARCH":
 		return s.search(ctx, args, uid)
@@ -137,7 +137,7 @@ func (s *session) dispatch(ctx context.Context, command string, args []token) er
 		if len(args) < 2 || args[0].kind != atom {
 			return ErrSyntax
 		}
-		uids, err := s.selected.selection(args[0].value, uid)
+		uids, err := s.selection(args[0].value, uid)
 		if err != nil {
 			return err
 		}
@@ -210,7 +210,7 @@ func (s *session) selectBox(ctx context.Context, args []token, readonly bool) er
 	if len(args) != 1 {
 		return ErrSyntax
 	}
-	s.selected = nil
+	s.selected, s.saved = nil, nil
 	b, err := s.find(ctx, args[0])
 	if err != nil {
 		return err
@@ -309,15 +309,36 @@ func (s *session) sync(ctx context.Context) error {
 			return err
 		}
 	}
+	if len(removed) > 0 && len(s.saved) > 0 {
+		// Intersect ordered IDs without allocating a map or retaining expunges.
+		keep := s.saved[:0]
+		pos := 0
+		for _, id := range s.saved {
+			for pos < len(next.Entries) && next.Entries[pos].UID < id {
+				pos++
+			}
+			if pos < len(next.Entries) && next.Entries[pos].UID == id {
+				keep = append(keep, id)
+			}
+		}
+		s.saved = keep
+	}
 	s.selected = &next
 	return nil
+}
+
+func (s *session) selection(set string, uid bool) ([]uint32, error) {
+	if set == "$" {
+		return slices.Clone(s.saved), nil
+	}
+	return s.selected.selection(set, uid)
 }
 
 func (s *session) expunge(ctx context.Context, args []token, uid bool) error {
 	var ids []uint32
 	if uid {
 		var err error
-		ids, err = s.selected.selection(args[0].value, true)
+		ids, err = s.selection(args[0].value, true)
 		if err != nil {
 			return err
 		}

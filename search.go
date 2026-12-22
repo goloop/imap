@@ -9,6 +9,7 @@ import (
 	"mime/quotedprintable"
 	"net/mail"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -143,7 +144,7 @@ func (q *query) key(depth int) (predicate, error) {
 		}, nil
 	case "LARGER", "SMALLER":
 		size, e := q.term()
-		n, err := decimal(size, true)
+		n, err := strconv.ParseUint(size, 10, 63)
 		if e != nil || err != nil {
 			return nil, ErrSyntax
 		}
@@ -212,7 +213,13 @@ func (q *query) key(depth int) (predicate, error) {
 				return false
 			}
 		}, nil
+	case "$":
+		return matchesSaved, nil
 	case "UID":
+		if len(q.rest) > 0 && q.rest[0].upper() == "$" {
+			q.rest = q.rest[1:]
+			return matchesSaved, nil
+		}
 		value, e := q.term()
 		if e != nil {
 			return nil, e
@@ -292,7 +299,105 @@ func containsText(part *body, needle string, header bool) bool {
 	}
 }
 
-func (s *session) search(ctx context.Context, args []token, uid bool) error {
+func matchesSaved(r *searchRecord) bool {
+	_, ok := slices.BinarySearch(r.session.saved, r.entry.UID)
+	return ok
+}
+
+type searchOptions struct {
+	extended, all, count, minimum, maximum, save bool
+}
+
+func returnOptions(args []token) (searchOptions, []token, error) {
+	var opt searchOptions
+	if len(args) == 0 || args[0].upper() != "RETURN" {
+		return opt, args, nil
+	}
+	list, rest, e := group(args[1:])
+	if e != nil {
+		return opt, nil, e
+	}
+	opt.extended = true
+	opt.all = len(list) == 0
+	for _, v := range list {
+		switch v.upper() {
+		case "ALL":
+			opt.all = true
+		case "COUNT":
+			opt.count = true
+		case "MIN":
+			opt.minimum = true
+		case "MAX":
+			opt.maximum = true
+		case "SAVE":
+			opt.save = true
+		default:
+			return opt, nil, ErrSyntax
+		}
+	}
+	return opt, rest, nil
+}
+
+func (opt searchOptions) saved(ids []uint32) []uint32 {
+	if len(ids) == 0 || opt.all || opt.count || (!opt.minimum && !opt.maximum) {
+		return ids
+	}
+	if opt.maximum && opt.minimum && len(ids) > 1 {
+		return []uint32{ids[0], ids[len(ids)-1]}
+	}
+	if opt.minimum {
+		return []uint32{ids[0]}
+	}
+	return []uint32{ids[len(ids)-1]}
+}
+
+func (s *session) result(opt searchOptions, uid bool, ids []uint32) error {
+	if !opt.extended {
+		var found strings.Builder
+		for _, n := range ids {
+			found.WriteByte(' ')
+			found.WriteString(num(n))
+		}
+		return s.line("* SEARCH%s", found.String())
+	}
+	if !opt.all && !opt.count && !opt.minimum && !opt.maximum {
+		return nil
+	}
+	parts := []string{"* ESEARCH (TAG " + quoted(s.tag) + ")"}
+	if uid {
+		parts = append(parts, "UID")
+	}
+	if len(ids) != 0 {
+		if opt.minimum {
+			parts = append(parts, "MIN", num(ids[0]))
+		}
+		if opt.maximum {
+			parts = append(parts, "MAX", num(ids[len(ids)-1]))
+		}
+		if opt.all {
+			parts = append(parts, "ALL", compact(ids))
+		}
+	}
+	if opt.count {
+		parts = append(parts, "COUNT", strconv.Itoa(len(ids)))
+	}
+	return s.line("%s", strings.Join(parts, " "))
+}
+
+func (s *session) search(ctx context.Context, args []token, uid bool) (failure error) {
+	opt, args, err := returnOptions(args)
+	if err != nil {
+		return err
+	}
+	// BAD preserves the prior result. NO for a SAVE request clears it.
+	if opt.save {
+		defer func() {
+			if failure != nil && !errors.Is(failure, ErrSyntax) {
+				s.saved = nil
+			}
+		}()
+	}
+
 	if len(args) >= 2 && args[0].upper() == "CHARSET" {
 		if s.utf8 {
 			return ErrSyntax
@@ -307,7 +412,7 @@ func (s *session) search(ctx context.Context, args []token, uid bool) error {
 	if err != nil || len(q.rest) > 0 {
 		return ErrSyntax
 	}
-	var found strings.Builder
+	var found, saved []uint32
 	for i, m := range s.selected.Entries {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -328,9 +433,14 @@ func (s *session) search(ctx context.Context, args []token, uid bool) error {
 			if uid {
 				n = m.UID
 			}
-			found.WriteByte(' ')
-			found.WriteString(num(n))
+			found = append(found, n)
+			if opt.save {
+				saved = append(saved, m.UID)
+			}
 		}
 	}
-	return s.line("* SEARCH%s", found.String())
+	if opt.save {
+		s.saved = opt.saved(saved)
+	}
+	return s.result(opt, uid, found)
 }

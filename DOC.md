@@ -16,6 +16,14 @@ Resolve writes using the UIDs supplied by the server inside a transaction. Apply
 
 Call `Dial(ctx, "mail.example.org:993", ClientOptions{})`, then Login, List and Select. Track UIDValidity alongside the highest completed UID. UIDs returns matches at or above a checkpoint. Fetch passes the literal to a synchronous callback. Consume or copy the reader during the call. Use a separate connection for concurrent work, including from IDLE callbacks. Close the connection on cancellation or a transport error. Install private CA roots with tls.Config.RootCAs.
 
+## Search
+
+Use `UID SEARCH RETURN (COUNT ALL SAVE) UNSEEN` to request the
+number and UID ranges of unseen messages. `UID FETCH $ FLAGS` reuses
+the result without resending every range. SAVE alone omits the
+untagged response. Saved results are session local, follow UIDs
+through expunges and reset on each successful SELECT or EXAMINE.
+
 ## Scope
 
-This implementation advertises IMAP4rev1, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE and SPECIAL-USE. It supports US-ASCII and UTF-8 searches. Recent is reported as zero. IMAP4rev2, CONDSTORE, QRESYNC, SORT, THREAD, STARTTLS and OAuth are outside the advertised profile. Use interoperable test fixtures and verify your target clients before rollout.
+This implementation advertises IMAP4rev1, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES and SPECIAL-USE. It supports US-ASCII and UTF-8 searches. Recent is reported as zero. IMAP4rev2, CONDSTORE, QRESYNC, SORT, THREAD, STARTTLS and OAuth are outside the advertised profile. Use interoperable test fixtures and verify your target clients before rollout.
