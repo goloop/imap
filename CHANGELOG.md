@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add optional HeaderStore reads for header-only FETCH and SEARCH. Skip MIME traversal for message header conditions.
+
 - Let the client negotiate IMAP4rev2 and mandatory STARTTLS. Bound expanded UID sets.
 
 - Accept UTF-8 quoted search terms from IMAP4rev1 clients declaring CHARSET UTF-8.

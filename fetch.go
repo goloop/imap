@@ -127,7 +127,8 @@ func (s *session) fetch(ctx context.Context, uids []uint32, args []token, uid bo
 			}
 		}
 	}
-	for _, id := range uids {
+	batch := s.headers(uids)
+	for i, id := range uids {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -135,14 +136,14 @@ func (s *session) fetch(ctx context.Context, uids []uint32, args []token, uid bo
 		if m == nil {
 			continue
 		}
-		if err := s.fetchOne(ctx, seq, m, fields); err != nil && !errors.Is(err, ErrMissing) {
+		if err := s.fetchOne(ctx, seq, m, fields, batch, i); err != nil && !errors.Is(err, ErrMissing) {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *session) fetchOne(ctx context.Context, seq int, m *Entry, fields []attribute) error {
+func (s *session) fetchOne(ctx context.Context, seq int, m *Entry, fields []attribute, batch *headerBatch, i int) error {
 	wantContent, needTree, needHeader, mark, flags := false, false, false, false, false
 	for _, a := range fields {
 		switch a.label {
@@ -154,7 +155,9 @@ func (s *session) fetchOne(ctx context.Context, seq int, m *Entry, fields []attr
 			needTree = true
 		}
 		if a.literal {
-			wantContent = true
+			if !strings.HasPrefix(a.section.kind, "HEADER") {
+				wantContent = true
+			}
 			if !a.peek && !a.binary && len(a.section.indexes) == 0 {
 				mark = true
 			}
@@ -168,7 +171,14 @@ func (s *session) fetchOne(ctx context.Context, seq int, m *Entry, fields []attr
 	}
 	var raw segment
 	var root *body
-	if wantContent || needHeader || needTree {
+	if needHeader && !wantContent && !needTree {
+		var err error
+		root, err = batch.lookup(ctx, i, m)
+		if err != nil {
+			return err
+		}
+	}
+	if wantContent || needTree || needHeader && root == nil {
 		content, err := s.store.Open(ctx, s.selected.Box.ID, m.UID)
 		if err != nil {
 			return err

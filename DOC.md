@@ -72,3 +72,15 @@ does not mark that message as seen. No binary APPEND is advertised.
 ## Scope
 
 The server supports IMAP4rev1, IMAP4rev2, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES, LIST-EXTENDED, LIST-STATUS, CHILDREN, STATUS=SIZE and SPECIAL-USE. It supports US-ASCII and UTF-8 searches. Recent is reported as zero in IMAP4rev1. The client uses IMAP4rev1 by default. CONDSTORE, QRESYNC, SORT, THREAD, server-side STARTTLS and OAuth are outside the advertised profile. Use interoperable test fixtures and verify your target clients before rollout.
+
+## Optional header batches
+
+Implement HeaderStore on the authenticated Store to read up to 128
+top-level headers per call. Every batch is scoped to one command,
+selected mailbox and its UIDs. Recheck credentials and access even
+when serving a cached header. Supply the exact original bytes through
+the terminating blank line. Omit missing entries to fall back to Open.
+A storage error stops the command. Do not return normalized titles,
+reformatted addresses, or MIME part headers here. A query on flags or
+size alone never needs a batch. Body searches and message content always
+use Open. Fetching a header without PEEK keeps normal Seen semantics.

@@ -22,7 +22,12 @@ type peer struct {
 
 func connect(t *testing.T, messages ...string) *peer {
 	t.Helper()
-	addr, opts, b := serveTest(t)
+	return connectBackend(t, func(b *backend) Store { return b }, messages...)
+}
+
+func connectBackend(t *testing.T, wrap func(*backend) Store, messages ...string) *peer {
+	t.Helper()
+	addr, opts, b := serveBackend(t, wrap)
 	for _, raw := range messages {
 		if _, e := b.Append(t.Context(), "INBOX", Delivery{Body: strings.NewReader(raw), Size: int64(len(raw)), Date: time.Now()}); e != nil {
 			t.Fatal(e)

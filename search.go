@@ -24,14 +24,49 @@ type searchRecord struct {
 	sequence uint32
 	file     Content
 	root     *body
+	cached   *body
+	batch    *headerBatch
 	err      error
+}
+
+func (r *searchRecord) open() {
+	if r.file == nil && r.err == nil {
+		r.file, r.err = r.session.store.Open(r.ctx, r.session.selected.Box.ID, r.entry.UID)
+	}
+}
+
+func (r *searchRecord) header() *body {
+	if r.err != nil {
+		return nil
+	}
+	if r.root != nil {
+		return r.root
+	}
+	if r.cached != nil {
+		return r.cached
+	}
+	r.cached, r.err = r.batch.lookup(r.ctx, int(r.sequence)-1, &r.entry)
+	if r.cached != nil || r.err != nil {
+		return r.cached
+	}
+	r.open()
+	if r.err != nil {
+		return nil
+	}
+	raw, fields, err := readHeader(segment{src: r.file, size: r.entry.Size})
+	if err != nil {
+		r.err = err
+		return nil
+	}
+	r.cached = &body{header: raw, fields: fields}
+	return r.cached
 }
 
 func (r *searchRecord) index() *body {
 	if r.err != nil || r.root != nil {
 		return r.root
 	}
-	r.file, r.err = r.session.store.Open(r.ctx, r.session.selected.Box.ID, r.entry.UID)
+	r.open()
 	if r.err != nil {
 		return nil
 	}
@@ -168,7 +203,7 @@ func (q *query) key(depth int) (predicate, error) {
 		return func(r *searchRecord) bool {
 			date := r.entry.Date
 			if strings.HasPrefix(key, "SENT") {
-				m := r.index()
+				m := r.header()
 				if m == nil {
 					return false
 				}
@@ -201,21 +236,18 @@ func (q *query) key(depth int) (predicate, error) {
 			return nil, e
 		}
 		return func(r *searchRecord) bool {
-			m := r.index()
-			if m == nil {
-				return false
+			if key == "TEXT" || key == "BODY" {
+				m := r.index()
+				return m != nil && containsText(m, value, key == "TEXT")
 			}
-			switch key {
-			case "TEXT", "BODY":
-				return containsText(m, value, key == "TEXT")
-			default:
+			if m := r.header(); m != nil {
 				for _, v := range m.fields.Values(field) {
 					if strings.Contains(strings.ToLower(decodeHeader(v)), value) {
 						return true
 					}
 				}
-				return false
 			}
+			return false
 		}, nil
 	case "$":
 		return matchesSaved, nil
@@ -427,12 +459,13 @@ func (s *session) search(ctx context.Context, args []token, uid bool) (failure e
 	if err != nil || len(q.rest) > 0 {
 		return ErrSyntax
 	}
+	batch := s.headers(nil)
 	var found, saved []uint32
 	for i, m := range s.selected.Entries {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		r := searchRecord{ctx: ctx, session: s, entry: m, sequence: uint32(i + 1)}
+		r := searchRecord{ctx: ctx, session: s, entry: m, batch: batch, sequence: uint32(i + 1)}
 		ok := test(&r)
 		if r.file != nil {
 			r.file.Close()

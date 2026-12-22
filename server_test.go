@@ -194,6 +194,10 @@ func (b *backend) Copy(_ context.Context, src, dst string, ids []uint32, move bo
 
 func serveTest(t *testing.T) (string, ClientOptions, *backend) {
 	t.Helper()
+	return serveBackend(t, func(b *backend) Store { return b })
+}
+func serveBackend(t *testing.T, wrap func(*backend) Store) (string, ClientOptions, *backend) {
+	t.Helper()
 	// Use the standard library's local test certificate and trust anchor.
 	web := httptest.NewTLSServer(nil)
 	cert := web.TLS.Certificates[0]
@@ -211,7 +215,7 @@ func serveTest(t *testing.T) (string, ClientOptions, *backend) {
 			if user != "user" || pwd != "pass" {
 				return nil, ErrDenied
 			}
-			return b, nil
+			return wrap(b), nil
 		}}
 	ctx, cancel := context.WithCancel(context.Background())
 	end := make(chan error, 1)
