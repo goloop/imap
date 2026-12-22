@@ -24,6 +24,15 @@
 нетеговану відповідь. Збережена вибірка належить сеансу, відстежує UID
 при вилученні листів і скидається після успішного SELECT або EXAMINE.
 
+## Стан папок
+
+Заповнюйте поля Messages, Unseen, Deleted і Size кожної доступної папки
+Mailbox. Deleted рахує позначені для видалення листи до вилучення. Size
+показує сумарну кількість байтів. Команда
+`LIST "" "*" RETURN (STATUS (MESSAGES UNSEEN DELETED SIZE))` повертає всі
+лічильники. Поєднуйте RECURSIVEMATCH з SUBSCRIBED чи SPECIAL-USE, щоб
+знайти вкладені папки без завантаження всієї ієрархії.
+
 ## Межі
 
-Сервер оголошує IMAP4rev1, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES та SPECIAL-USE. Пошук підтримує US-ASCII і UTF-8. Recent дорівнює нулю. IMAP4rev2, CONDSTORE, QRESYNC, SORT, THREAD, STARTTLS і OAuth поза цим профілем. Перед запуском перевірте потрібні клієнти.
+Сервер оголошує IMAP4rev1, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES, LIST-EXTENDED, LIST-STATUS, CHILDREN, STATUS=SIZE та SPECIAL-USE. Пошук підтримує US-ASCII і UTF-8. Recent дорівнює нулю. IMAP4rev2, CONDSTORE, QRESYNC, SORT, THREAD, STARTTLS і OAuth поза цим профілем. Перед запуском перевірте потрібні клієнти.

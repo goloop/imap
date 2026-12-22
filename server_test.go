@@ -61,6 +61,9 @@ func (b *backend) Mailboxes(context.Context) ([]Mailbox, error) {
 			if v.Flags&Seen == 0 {
 				m.Unseen++
 			}
+			if v.Flags&Deleted != 0 {
+				m.Deleted++
+			}
 			m.Size += v.Size
 		}
 		boxes = append(boxes, m)

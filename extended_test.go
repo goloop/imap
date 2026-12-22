@@ -125,3 +125,33 @@ func TestExtendedSearch(t *testing.T) {
 	p.want("EXAMINE INBOX", "z0 OK")
 	p.want("UID SEARCH $", "* SEARCH\r\n")
 }
+
+func TestExtendedList(t *testing.T) {
+	p := connect(t, plain, plain)
+	p.want("CAPABILITY", "LIST-EXTENDED", "LIST-STATUS", "CHILDREN", "STATUS=SIZE")
+	p.want("SELECT INBOX", "z0 OK")
+	p.want("STORE 1 +FLAGS (\\Seen \\Deleted)", "z0 OK")
+	p.want("STATUS INBOX (MESSAGES UNSEEN DELETED SIZE)", fmt.Sprintf("MESSAGES 2 UNSEEN 1 DELETED 1 SIZE %d", 2*len(plain)))
+	p.want(`LIST (SUBSCRIBED RECURSIVEMATCH) "" "%" RETURN (CHILDREN STATUS (DELETED UNSEEN))`,
+		`(\NonExistent \HasChildren) "/" "Accounts" (CHILDINFO ("SUBSCRIBED"))`,
+		"INBOX\"\r\n* STATUS \"INBOX\" (DELETED 1 UNSEEN 1)", "z0 OK")
+	p.want(`LIST (SPECIAL-USE RECURSIVEMATCH) "" "Accounts/%"`, `"Accounts/team" (CHILDINFO ("SPECIAL-USE"))`)
+	if s := p.want(`LIST (SUBSCRIBED RECURSIVEMATCH) "" ("Accounts/te*" "Accounts/*" "INBOX") RETURN (SUBSCRIBED)`, "z0 OK", `\Subscribed`); strings.Contains(s, "CHILDINFO") || strings.Count(s, `"Accounts/team/Archive"`) != 1 {
+		t.Fatal(s)
+	}
+	p.want(`LIST (RECURSIVEMATCH) "" "*"`, "z0 BAD")
+	p.want(`LIST (REMOTE RECURSIVEMATCH) "" "*"`, "z0 BAD")
+	p.want(`LIST "" "missing" RETURN (STATUS (NOTKNOWN))`, "z0 BAD")
+	p.want(`LIST "" "missing" RETURN (STATUS ())`, "z0 BAD")
+	p.want(`LIST "" "*" RETURN (STATUS (MESSAGES) STATUS (SIZE))`, "z0 BAD")
+	p.want(`LSUB "" "%"`, `(\Noselect \HasChildren) "/" "Accounts"`)
+	p.want("UNSUBSCRIBE Accounts/team/Archive", "z0 OK")
+	if s := p.want(`LIST (SUBSCRIBED RECURSIVEMATCH) "" "%"`, "z0 OK"); strings.Contains(s, "Accounts") {
+		t.Fatal(s)
+	}
+	if s := p.want(`LSUB "" "%"`, "z0 OK"); strings.Contains(s, "Accounts") {
+		t.Fatal(s)
+	}
+	p.want("EXPUNGE", "* 1 EXPUNGE")
+	p.want("STATUS INBOX (MESSAGES DELETED)", "MESSAGES 1 DELETED 0")
+}

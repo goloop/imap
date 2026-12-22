@@ -37,12 +37,12 @@ const (
 // immutable even across renames. Use one distinct UIDValidity per mailbox.
 // Supported Use values are Archive, Drafts, Junk, Sent and Trash.
 type Mailbox struct {
-	ID, Name, Use        string
-	Subscribed           bool
-	ReadOnly             bool
-	UIDValidity, UIDNext uint32
-	Messages, Unseen     uint32
-	Size                 int64
+	ID, Name, Use             string
+	Subscribed                bool
+	ReadOnly                  bool
+	UIDValidity, UIDNext      uint32
+	Messages, Unseen, Deleted uint32
+	Size                      int64
 }
 
 // Entry describes one message in a mailbox snapshot.

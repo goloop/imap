@@ -10,6 +10,7 @@ IMAP client and server for Go with implicit TLS, UID-based storage, IDLE and str
 - Keep stable UIDs across sessions and return UIDPLUS mappings for APPEND, COPY and MOVE.
 - Fetch envelopes, body structures, headers, MIME parts and byte ranges without loading whole blobs into RAM.
 - Support nested SEARCH, ESEARCH and saved results, STORE, IDLE, special-use folders and international mailbox names.
+- List subscriptions and matching descendants, with counts and byte sizes in the same request.
 - Use the client for incremental reads with a verified server certificate.
 
 ## Installation

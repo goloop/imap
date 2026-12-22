@@ -24,6 +24,15 @@ the result without resending every range. SAVE alone omits the
 untagged response. Saved results are session local, follow UIDs
 through expunges and reset on each successful SELECT or EXAMINE.
 
+## Mailbox status
+
+Populate the Messages, Unseen, Deleted and Size fields of each selectable
+Mailbox. Deleted counts messages with the Deleted flag, including messages
+still awaiting expunge. Size is the sum of message octets. Request all
+counts with `LIST "" "*" RETURN (STATUS (MESSAGES UNSEEN DELETED SIZE))`.
+Use RECURSIVEMATCH with SUBSCRIBED or SPECIAL-USE to discover descendants
+without fetching a full hierarchy.
+
 ## Scope
 
-This implementation advertises IMAP4rev1, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES and SPECIAL-USE. It supports US-ASCII and UTF-8 searches. Recent is reported as zero. IMAP4rev2, CONDSTORE, QRESYNC, SORT, THREAD, STARTTLS and OAuth are outside the advertised profile. Use interoperable test fixtures and verify your target clients before rollout.
+This implementation advertises IMAP4rev1, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES, LIST-EXTENDED, LIST-STATUS, CHILDREN, STATUS=SIZE and SPECIAL-USE. It supports US-ASCII and UTF-8 searches. Recent is reported as zero. IMAP4rev2, CONDSTORE, QRESYNC, SORT, THREAD, STARTTLS and OAuth are outside the advertised profile. Use interoperable test fixtures and verify your target clients before rollout.

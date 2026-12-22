@@ -74,9 +74,17 @@ func (s *session) change(ctx context.Context, action Action, args []token) error
 }
 
 func (s *session) status(box Mailbox, args []token) error {
+	v, err := statusValues(box, args)
+	if err != nil {
+		return err
+	}
+	return s.line("* STATUS %s (%s)", s.path(box.Name), v)
+}
+
+func statusValues(box Mailbox, args []token) (string, error) {
 	fields, rest, err := group(args)
 	if err != nil || len(rest) != 0 || len(fields) == 0 || len(fields) > 32 {
-		return ErrSyntax
+		return "", ErrSyntax
 	}
 	values := []string{}
 	for _, t := range fields {
@@ -92,14 +100,16 @@ func (s *session) status(box Mailbox, args []token) error {
 			n = int64(box.UIDValidity)
 		case "UNSEEN":
 			n = int64(box.Unseen)
+		case "DELETED":
+			n = int64(box.Deleted)
 		case "SIZE":
 			n = box.Size
 		default:
-			return ErrSyntax
+			return "", ErrSyntax
 		}
 		values = append(values, t.upper(), strconv.FormatInt(n, 10))
 	}
-	return s.line("* STATUS %s (%s)", s.path(box.Name), strings.Join(values, " "))
+	return strings.Join(values, " "), nil
 }
 
 func (s *session) list(ctx context.Context, args []token, lsub bool) error {
@@ -107,7 +117,7 @@ func (s *session) list(ctx context.Context, args []token, lsub bool) error {
 	if lsub {
 		response = "LSUB"
 	}
-	subscribed, onlySpecial, subscription := lsub, false, false
+	subscribed, onlySpecial, subscription, recursive := lsub, false, false, false
 	if len(args) != 0 && args[0].kind == left && !lsub {
 		options, rest, err := group(args)
 		if err != nil {
@@ -119,10 +129,15 @@ func (s *session) list(ctx context.Context, args []token, lsub bool) error {
 				subscribed, subscription = true, true
 			case "SPECIAL-USE":
 				onlySpecial = true
+			case "RECURSIVEMATCH":
+				recursive = true
 			case "REMOTE":
 			default:
 				return ErrSyntax
 			}
+		}
+		if recursive && !subscribed && !onlySpecial {
+			return ErrSyntax
 		}
 		args = rest
 	}
@@ -179,11 +194,17 @@ func (s *session) list(ctx context.Context, args []token, lsub bool) error {
 			case "SUBSCRIBED":
 				subscription = true
 			case "STATUS":
+				if status != nil {
+					return ErrSyntax
+				}
 				_, tail, err := group(options)
 				if err != nil {
 					return err
 				}
 				status = options[:len(options)-len(tail)]
+				if _, err := statusValues(Mailbox{}, status); err != nil {
+					return err
+				}
 				options = tail
 			default:
 				return ErrSyntax
@@ -213,6 +234,38 @@ func (s *session) list(ctx context.Context, args []token, lsub bool) error {
 			}
 		}
 	}
+	// Index matching descendants once. A parent needs CHILDINFO only if
+	// there is a descendant the pattern would not otherwise return.
+	matches := func(name string) bool {
+		return slices.ContainsFunc(patterns, func(p string) bool { return matchPath(p, name) })
+	}
+	selected := func(box Mailbox) bool { return (!subscribed || box.Subscribed) && (!onlySpecial || box.Use != "") }
+	childInfo := make(map[string]bool)
+	if recursive || lsub {
+		for name, b := range tree {
+			if err = ctx.Err(); err != nil {
+				return err
+			}
+			if b.ID == "" || !selected(b) || matches(name) {
+				continue
+			}
+			for {
+				i := strings.LastIndexByte(name, '/')
+				if i < 0 {
+					break
+				}
+				name = name[:i]
+				childInfo[name] = true
+			}
+		}
+	}
+	childLabels := []string{}
+	if subscribed {
+		childLabels = append(childLabels, `"SUBSCRIBED"`)
+	}
+	if onlySpecial {
+		childLabels = append(childLabels, `"SPECIAL-USE"`)
+	}
 	names := make([]string, 0, len(tree))
 	for name := range tree {
 		names = append(names, name)
@@ -222,18 +275,22 @@ func (s *session) list(ctx context.Context, args []token, lsub bool) error {
 		if err = ctx.Err(); err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(patterns, func(p string) bool { return matchPath(p, name) }) {
+		if !matches(name) {
 			continue
 		}
 		box := tree[name]
-		if subscribed && !box.Subscribed && !(lsub && box.ID == "" && children[name]) {
+		direct := selected(box)
+		if !direct && !childInfo[name] {
 			continue
 		}
-		if onlySpecial && box.Use == "" {
-			continue
+		extra := ""
+		if recursive && childInfo[name] {
+			extra = " (CHILDINFO (" + strings.Join(childLabels, " ") + "))"
 		}
 		attrs := []string{}
-		if box.ID == "" {
+		if box.ID == "" && recursive {
+			attrs = append(attrs, `\NonExistent`)
+		} else if box.ID == "" || (lsub && !direct) {
 			attrs = append(attrs, `\Noselect`)
 		}
 		if children[name] {
@@ -248,7 +305,7 @@ func (s *session) list(ctx context.Context, args []token, lsub bool) error {
 		case "Archive", "Drafts", "Junk", "Sent", "Trash":
 			attrs = append(attrs, `\`+box.Use)
 		}
-		if e = s.line(`* %s (%s) "/" %s`, response, strings.Join(attrs, " "), s.path(name)); e != nil {
+		if e = s.line(`* %s (%s) "/" %s%s`, response, strings.Join(attrs, " "), s.path(name), extra); e != nil {
 			return e
 		}
 		if status != nil && box.ID != "" {
