@@ -161,3 +161,12 @@ A sort or threading request has a 64 MiB budget for retained text and
 index entries in addition to the selected view. REFERENCES accepts up
 to 2048 IDs per message and bounds link traversal independently. Requests
 over these limits return ErrLimit without a partial response.
+
+## Command statistics
+
+Server.Observe reports the command name, status and elapsed processing
+time for each dispatched command. UID operations use the base command,
+for example FETCH. Unknown verbs map to OTHER. Status is OK, NO, BAD or
+BYE. IDLE includes time waiting for DONE. The observer receives no tags,
+arguments, replies or error strings. Keep the callback short and safe for
+concurrent calls.

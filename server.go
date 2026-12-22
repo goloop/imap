@@ -23,6 +23,9 @@ type Server struct {
 	MaxBytes       int64
 	MaxConnections int
 	MaxEntries     int
+	// Observe receives a fixed command name, status and processing time.
+	// It may run concurrently for different connections.
+	Observe func(command, status string, elapsed time.Duration)
 	// BaseSubject receives a decoded UTF-8 subject. It implements RFC 5256
 	// section 2.1 and reports whether a reply or forward marker was found.
 	// A nil function leaves SORT and THREAD disabled. A server can share
@@ -181,7 +184,9 @@ func (srv Server) serve(ctx context.Context, c net.Conn) error {
 			continue
 		}
 		tag, cmd := args[0].value, args[1].upper()
+		start := time.Now()
 		if cmd == "LOGOUT" && len(args) == 2 {
+			srv.observe(cmd, nil, nil, start)
 			s.line("* BYE Closing connection")
 			s.line("%s OK LOGOUT completed", tag)
 			s.flush()
@@ -208,8 +213,12 @@ func (srv Server) serve(ctx context.Context, c net.Conn) error {
 			}
 		}
 		cancel()
+		if s.failures >= 5 {
+			err = ErrClosed
+		}
+		srv.observe(cmd, args[2:], err, start)
 		release(args)
-		if errors.Is(err, ErrClosed) || errors.Is(err, ErrRevoked) || s.failures >= 5 {
+		if errors.Is(err, ErrClosed) || errors.Is(err, ErrRevoked) {
 			s.line("* BYE Session closed")
 			s.flush()
 			return err
@@ -346,4 +355,36 @@ func (s *session) login(ctx context.Context, cmd string, args []token) error {
 	s.store = store
 	s.code = "[CAPABILITY " + s.capabilities() + "] "
 	return nil
+}
+
+// Map untrusted input to a small command vocabulary before passing it
+// to any instrumentation. UID commands share their base command's label.
+func (srv Server) observe(cmd string, args []token, err error, start time.Time) {
+	if srv.Observe == nil {
+		return
+	}
+	if cmd == "UID" && len(args) > 0 {
+		switch sub := args[0].upper(); sub {
+		case "FETCH", "STORE", "SEARCH", "SORT", "THREAD", "COPY", "MOVE", "EXPUNGE":
+			cmd = sub
+		}
+	}
+	switch cmd {
+	case "CAPABILITY", "NOOP", "LOGOUT", "ID", "ENABLE", "NAMESPACE", "LOGIN", "AUTHENTICATE",
+		"SELECT", "EXAMINE", "CREATE", "DELETE", "RENAME", "SUBSCRIBE", "UNSUBSCRIBE",
+		"LIST", "LSUB", "STATUS", "APPEND", "CHECK", "CLOSE", "UNSELECT", "EXPUNGE", "SEARCH",
+		"SORT", "THREAD", "FETCH", "STORE", "COPY", "MOVE", "IDLE":
+	default:
+		cmd = "OTHER"
+	}
+	status := "OK"
+	switch {
+	case errors.Is(err, ErrClosed) || errors.Is(err, ErrRevoked):
+		status = "BYE"
+	case errors.Is(err, ErrSyntax):
+		status = "BAD"
+	case err != nil:
+		status = "NO"
+	}
+	srv.Observe(cmd, status, time.Since(start))
 }

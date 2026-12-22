@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add a server command observer with fixed names, statuses and processing times.
+
 - Add optional CONDSTORE and QRESYNC (RFC 7162), including conditional flag updates, MODSEQ search and bounded resynchronization.
 
 - Page SEARCH and UID FETCH results with PARTIAL (RFC 9394). Support ESORT return options, sorted pages and saved UIDs.

@@ -307,3 +307,25 @@ func TestClient(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestObserve(t *testing.T) {
+	var seen []string
+	srv := Server{Observe: func(name, status string, elapsed time.Duration) {
+		if elapsed < 0 {
+			t.Error("negative observation duration")
+		}
+		seen = append(seen, name+"/"+status)
+	}}
+	for _, tc := range []struct {
+		cmd, arg string
+		err      error
+	}{
+		{"UID", "FETCH", nil}, {"UID", "unknown", ErrSyntax}, {"AUTHENTICATE", "secret", errAuth},
+		{"other-secret", "private-message", ErrSyntax}, {"IDLE", "", ErrRevoked}, {"LOGOUT", "", nil},
+	} {
+		srv.observe(tc.cmd, []token{{kind: atom, value: tc.arg}}, tc.err, time.Now())
+	}
+	if strings.Join(seen, " ") != "FETCH/OK OTHER/BAD AUTHENTICATE/NO OTHER/BAD IDLE/BYE LOGOUT/OK" {
+		t.Fatal(seen)
+	}
+}
