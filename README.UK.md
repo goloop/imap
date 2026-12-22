@@ -1,0 +1,60 @@
+[![deps.dev](https://img.shields.io/badge/deps.dev-insights-4c8dbc)](https://deps.dev/go/github.com%2Fgoloop%2Fimap) [![License](https://img.shields.io/badge/license-MIT-brightgreen)](https://github.com/goloop/imap/blob/v1/LICENSE) [![Go Reference](https://img.shields.io/badge/godoc-reference-blue)](https://pkg.go.dev/github.com/goloop/imap) [![Stay with Ukraine](https://img.shields.io/static/v1?label=Stay%20with&message=Ukraine%20%E2%99%A5&color=ffD700&labelColor=0057B8&style=flat)](https://u24.gov.ua/)
+
+# imap
+
+Клієнт і сервер IMAP для Go з TLS від початку з'єднання, доступом через UID, підтримкою IDLE та потоковим читанням частин MIME.
+
+## Можливості
+
+- Сервер IMAP4rev1 з окремим Store для кожного сеансу.
+- Сталі UID та відповіді UIDPLUS для APPEND, COPY і MOVE.
+- Читання заголовків, структури MIME, окремих частин і діапазонів байтів без завантаження цілого листа в пам'ять.
+- Вкладені умови SEARCH, STORE, IDLE, службові папки й міжнародні назви.
+- Клієнт із перевіркою сертифіката для поступової синхронізації.
+
+## Встановлення
+
+```sh
+go get github.com/goloop/imap
+```
+
+```go
+import "github.com/goloop/imap"
+```
+
+Потрібен Go 1.24 або новіший. Пакет використовує лише стандартну бібліотеку.
+
+## Швидкий старт
+
+```go
+package main
+
+import (
+    "fmt"
+
+    "github.com/goloop/imap"
+)
+
+func main() {
+    wire := imap.EncodeMailbox("Archive/Пошта & work")
+    name, err := imap.DecodeMailbox(wire)
+    if err != nil {
+        panic(err)
+    }
+    fmt.Println(wire, name)
+}
+```
+
+## Документація
+
+- [DOC.md](DOC.md) / [DOC.UK.md](DOC.UK.md)
+- [pkg.go.dev/github.com/goloop/imap](https://pkg.go.dev/github.com/goloop/imap)
+- [CHANGELOG.md](CHANGELOG.md)
+
+## Як долучитися
+
+Перед змінами перевірте `go test -race ./...`, `go vet ./...` та `gofmt -l .`.
+
+## Ліцензія
+
+MIT - [LICENSE](LICENSE).

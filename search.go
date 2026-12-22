@@ -1,0 +1,336 @@
+package imap
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"io"
+	"mime"
+	"mime/quotedprintable"
+	"net/mail"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// Search evaluates cheap metadata keys without opening a message. MIME
+// contents are decoded only for a predicate that actually needs them.
+type searchRecord struct {
+	ctx      context.Context
+	session  *session
+	entry    Entry
+	sequence uint32
+	file     Content
+	root     *body
+	err      error
+}
+
+func (r *searchRecord) index() *body {
+	if r.err != nil || r.root != nil {
+		return r.root
+	}
+	r.file, r.err = r.session.store.Open(r.ctx, r.session.selected.Box.ID, r.entry.UID)
+	if r.err != nil {
+		return nil
+	}
+	idx := indexer{ctx: r.ctx}
+	r.root, r.err = idx.parse(segment{src: r.file, size: r.entry.Size}, 0)
+	return r.root
+}
+
+type predicate func(*searchRecord) bool
+
+type query struct {
+	rest  []token
+	view  *View
+	count int
+}
+
+func (q *query) pop() (token, error) {
+	if len(q.rest) == 0 {
+		return token{}, ErrSyntax
+	}
+	t := q.rest[0]
+	q.rest = q.rest[1:]
+	return t, nil
+}
+
+func (q *query) term() (string, error) {
+	t, e := q.pop()
+	if e != nil {
+		return "", e
+	}
+	v, e := t.text()
+	if e != nil || !utf8.ValidString(v) {
+		return "", ErrSyntax
+	}
+	return strings.ToLower(v), nil
+}
+
+func (q *query) and(depth int) (predicate, error) {
+	var terms []predicate
+	for len(q.rest) > 0 && q.rest[0].kind != right {
+		p, e := q.key(depth + 1)
+		if e != nil {
+			return nil, e
+		}
+		terms = append(terms, p)
+	}
+	if len(terms) == 0 {
+		return nil, ErrSyntax
+	}
+	return func(r *searchRecord) bool {
+		for _, term := range terms {
+			if !term(r) {
+				return false
+			}
+		}
+		return true
+	}, nil
+}
+
+func (q *query) key(depth int) (predicate, error) {
+	q.count++
+	if depth > 32 || q.count > 256 {
+		return nil, ErrLimit
+	}
+	arg, err := q.pop()
+	if err != nil {
+		return nil, err
+	}
+	if arg.kind == left {
+		test, err := q.and(depth + 1)
+		if err != nil {
+			return nil, err
+		}
+		end, err := q.pop()
+		if err != nil || end.kind != right {
+			return nil, ErrSyntax
+		}
+		return test, nil
+	}
+	key := arg.upper()
+	switch key {
+	case "ALL", "OLD":
+		return func(*searchRecord) bool { return true }, nil
+	case "RECENT", "NEW":
+		return func(*searchRecord) bool { return false }, nil
+	case "NOT":
+		p, e := q.key(depth + 1)
+		if e != nil {
+			return nil, e
+		}
+		return func(r *searchRecord) bool { return !p(r) }, nil
+	case "OR":
+		a, e := q.key(depth + 1)
+		if e != nil {
+			return nil, e
+		}
+		b, e := q.key(depth + 1)
+		if e != nil {
+			return nil, e
+		}
+		return func(r *searchRecord) bool { return a(r) || b(r) }, nil
+	case "KEYWORD", "UNKEYWORD":
+		value, e := q.term()
+		if e != nil || !validKeyword(value) {
+			return nil, ErrSyntax
+		}
+		return func(r *searchRecord) bool {
+			present := slices.ContainsFunc(r.entry.Keywords, func(k string) bool { return strings.EqualFold(value, k) })
+			return present == (key == "KEYWORD")
+		}, nil
+	case "LARGER", "SMALLER":
+		size, e := q.term()
+		n, err := decimal(size, true)
+		if e != nil || err != nil {
+			return nil, ErrSyntax
+		}
+		return func(r *searchRecord) bool {
+			if key == "LARGER" {
+				return r.entry.Size > int64(n)
+			}
+			return r.entry.Size < int64(n)
+		}, nil
+	case "SENTBEFORE", "SENTON", "SENTSINCE", "BEFORE", "ON", "SINCE":
+		date, e := q.term()
+		parsed, err := time.Parse("_2-Jan-2006", date)
+		if e != nil || err != nil {
+			return nil, ErrSyntax
+		}
+		day := parsed.Format(time.DateOnly)
+		return func(r *searchRecord) bool {
+			date := r.entry.Date
+			if strings.HasPrefix(key, "SENT") {
+				m := r.index()
+				if m == nil {
+					return false
+				}
+				var e error
+				date, e = mail.ParseDate(m.fields.Get("Date"))
+				if e != nil {
+					return false
+				}
+			}
+			when := date.Format(time.DateOnly)
+			switch strings.TrimPrefix(key, "SENT") {
+			case "ON":
+				return when == day
+			case "SINCE":
+				return when >= day
+			default:
+				return when < day
+			}
+		}, nil
+	case "HEADER", "BCC", "CC", "TO", "FROM", "SUBJECT", "BODY", "TEXT":
+		field := key
+		if key == "HEADER" {
+			field, err = q.term()
+			if err != nil || !validKeyword(field) || strings.Contains(field, ":") {
+				return nil, ErrSyntax
+			}
+		}
+		value, e := q.term()
+		if e != nil {
+			return nil, e
+		}
+		return func(r *searchRecord) bool {
+			m := r.index()
+			if m == nil {
+				return false
+			}
+			switch key {
+			case "TEXT", "BODY":
+				return containsText(m, value, key == "TEXT")
+			default:
+				for _, v := range m.fields.Values(field) {
+					if strings.Contains(strings.ToLower(decodeHeader(v)), value) {
+						return true
+					}
+				}
+				return false
+			}
+		}, nil
+	case "UID":
+		value, e := q.term()
+		if e != nil {
+			return nil, e
+		}
+		span, err := numbers(value, q.view.lastUID(), false)
+		if err != nil {
+			return nil, err
+		}
+		return func(r *searchRecord) bool { return span.includes(r.entry.UID) }, nil
+	default:
+		flag, neg := strings.CutPrefix(key, "UN")
+		for i, name := range permanent {
+			if strings.EqualFold(name[1:], flag) {
+				return func(r *searchRecord) bool { return (r.entry.Flags&(1<<i) != 0) != neg }, nil
+			}
+		}
+		span, err := numbers(key, uint32(len(q.view.Entries)), true)
+		if err != nil {
+			return nil, err
+		}
+		return func(r *searchRecord) bool { return span.includes(r.sequence) }, nil
+	}
+}
+
+func decodeHeader(v string) string {
+	text, err := new(mime.WordDecoder).DecodeHeader(v)
+	if err != nil {
+		return v
+	}
+	return text
+}
+
+func containsText(part *body, needle string, header bool) bool {
+	if header {
+		for k, values := range part.fields {
+			for _, value := range values {
+				if strings.Contains(strings.ToLower(k+": "+decodeHeader(value)), needle) {
+					return true
+				}
+			}
+		}
+	}
+	for _, child := range part.parts {
+		if containsText(child, needle, true) {
+			return true
+		}
+	}
+	if part.embedded != nil {
+		return containsText(part.embedded, needle, true)
+	}
+	if part.major != "TEXT" {
+		return false
+	}
+	var reader io.Reader = part.payload.reader()
+	switch part.cte {
+	case "BASE64":
+		reader = base64.NewDecoder(base64.StdEncoding, reader)
+	case "QUOTED-PRINTABLE":
+		reader = quotedprintable.NewReader(reader)
+	}
+	// Search across chunk boundaries without retaining a large decoded part.
+	stream := make([]byte, 32*1024)
+	tail := ""
+	for {
+		n, e := reader.Read(stream)
+		if n > 0 {
+			block := tail + string(stream[:n])
+			if strings.Contains(strings.ToLower(block), needle) {
+				return true
+			}
+			start := max(0, len(block)-4*len(needle)-utf8.UTFMax)
+			tail = block[start:]
+		}
+		if e != nil {
+			return false
+		}
+	}
+}
+
+func (s *session) search(ctx context.Context, args []token, uid bool) error {
+	if len(args) >= 2 && args[0].upper() == "CHARSET" {
+		if s.utf8 {
+			return ErrSyntax
+		}
+		if !strings.EqualFold(args[1].value, "UTF-8") && !strings.EqualFold(args[1].value, "US-ASCII") {
+			return errCharset
+		}
+		args = args[2:]
+	}
+	q := query{rest: args, view: s.selected}
+	test, err := q.and(0)
+	if err != nil || len(q.rest) > 0 {
+		return ErrSyntax
+	}
+	var found strings.Builder
+	for i, m := range s.selected.Entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		r := searchRecord{ctx: ctx, session: s, entry: m, sequence: uint32(i + 1)}
+		ok := test(&r)
+		if r.file != nil {
+			r.file.Close()
+		}
+		if errors.Is(r.err, ErrMissing) {
+			continue
+		}
+		if r.err != nil {
+			return r.err
+		}
+		if ok {
+			n := r.sequence
+			if uid {
+				n = m.UID
+			}
+			found.WriteByte(' ')
+			found.WriteString(num(n))
+		}
+	}
+	return s.line("* SEARCH%s", found.String())
+}

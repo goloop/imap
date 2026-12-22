@@ -1,0 +1,21 @@
+# imap
+
+## Server
+
+Configure `Server.TLSConfig` with a certificate or GetCertificate. Pass a raw TCP listener to `Serve`. The package initiates TLS 1.2 or newer before the greeting. Use the optional Connect hook for connection limits and the Authenticate callback for credential checks. LOGIN and SASL PLAIN are available only inside TLS. Cancel the context to close the listener and sessions.
+
+Each successful login must return an independent Store. Resolve access for each operation. Use ErrRevoked to end a session immediately, including during IDLE. Never log credentials, wire commands or literal data. Set TempDir to private storage with a size limit. APPEND and client FETCH may spool temporary data there. MaxBytes defaults to 25 MiB, MaxEntries to 250000 per view and MaxConnections to 100 per listener. Tune the aggregate memory and disk budget before serving large folders.
+
+## Storage contract
+
+Use a permanent mailbox ID, a nonzero UIDValidity per UID epoch and strictly increasing UIDs. Never reuse a UID in one epoch. After a destructive restore issue a new UIDValidity. Store a message's original bytes, internal date and size immutably. Return a View sorted by UID. A nonzero revision must change when visible contents or flags change. A matching revision can skip the full reload. Leave it zero to always return all entries.
+
+Resolve writes using the UIDs supplied by the server inside a transaction. Apply Update to the latest flags under lock. Delete only selected UIDs that still have the Deleted flag. Commit the destination, quota accounting and source removal together for MOVE. Return only actual mappings in ascending source order. Treat Content as a random-access immutable file, and close any backend resources in Close.
+
+## Client
+
+Call `Dial(ctx, "mail.example.org:993", ClientOptions{})`, then Login, List and Select. Track UIDValidity alongside the highest completed UID. UIDs returns matches at or above a checkpoint. Fetch passes the literal to a synchronous callback. Consume or copy the reader during the call. Use a separate connection for concurrent work, including from IDLE callbacks. Close the connection on cancellation or a transport error. Install private CA roots with tls.Config.RootCAs.
+
+## Scope
+
+This implementation advertises IMAP4rev1, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE and SPECIAL-USE. It supports US-ASCII and UTF-8 searches. Recent is reported as zero. IMAP4rev2, CONDSTORE, QRESYNC, SORT, THREAD, STARTTLS and OAuth are outside the advertised profile. Use interoperable test fixtures and verify your target clients before rollout.

@@ -1,0 +1,60 @@
+[![deps.dev](https://img.shields.io/badge/deps.dev-insights-4c8dbc)](https://deps.dev/go/github.com%2Fgoloop%2Fimap) [![License](https://img.shields.io/badge/license-MIT-brightgreen)](https://github.com/goloop/imap/blob/v1/LICENSE) [![Go Reference](https://img.shields.io/badge/godoc-reference-blue)](https://pkg.go.dev/github.com/goloop/imap) [![Stay with Ukraine](https://img.shields.io/static/v1?label=Stay%20with&message=Ukraine%20%E2%99%A5&color=ffD700&labelColor=0057B8&style=flat)](https://u24.gov.ua/)
+
+# imap
+
+IMAP client and server for Go with implicit TLS, UID-based storage, IDLE and streaming MIME section reads.
+
+## Features
+
+- Serve IMAP4rev1 on a TLS listener with a session-scoped Store.
+- Keep stable UIDs across sessions and return UIDPLUS mappings for APPEND, COPY and MOVE.
+- Fetch envelopes, body structures, headers, MIME parts and byte ranges without loading whole blobs into RAM.
+- Support nested SEARCH, STORE, IDLE, special-use folders and international mailbox names.
+- Use the client for incremental reads with a verified server certificate.
+
+## Installation
+
+```sh
+go get github.com/goloop/imap
+```
+
+```go
+import "github.com/goloop/imap"
+```
+
+Requires Go 1.24 or newer. The package has no third-party dependencies.
+
+## Quick start
+
+```go
+package main
+
+import (
+    "fmt"
+
+    "github.com/goloop/imap"
+)
+
+func main() {
+    wire := imap.EncodeMailbox("Archive/Пошта & work")
+    name, err := imap.DecodeMailbox(wire)
+    if err != nil {
+        panic(err)
+    }
+    fmt.Println(wire, name)
+}
+```
+
+## Documentation
+
+- [DOC.md](DOC.md) / [DOC.UK.md](DOC.UK.md)
+- [pkg.go.dev/github.com/goloop/imap](https://pkg.go.dev/github.com/goloop/imap)
+- [CHANGELOG.md](CHANGELOG.md)
+
+## Contributing
+
+Before submitting a change, run `go test -race ./...`, `go vet ./...` and `gofmt -l .`.
+
+## License
+
+MIT - [LICENSE](LICENSE).
