@@ -68,6 +68,6 @@ Before submitting a change, run `go test -race ./...`, `go vet ./...` and `gofmt
 
 MIT - [LICENSE](LICENSE).
 
-## Release v1.0.0
+## Release v1.1.0
 
-First release.
+Adds APPENDLIMIT, graceful shutdown and literal refusals that keep the session, and makes synchronization several times cheaper.

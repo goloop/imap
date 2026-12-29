@@ -203,34 +203,38 @@ func (s *session) readCommand() (args []token, err error) {
 		if !isLiteral {
 			return tokens(line, args)
 		}
-		if plus && n > 4096 || literals >= 16 || staged != nil {
-			return nil, ErrLimit
-		}
-		literals++
 		args, e = tokens(before, args)
 		if e != nil || len(args) < 2 || args[0].kind != atom || !validTag(args[0].value) || args[1].kind != atom {
 			return nil, ErrSyntax
 		}
+		// A peer waiting for a continuation has sent no data yet. Answer
+		// its command and keep the session. Octets already on the way
+		// cannot be skipped reliably, so that peer loses the connection.
+		reject := func(cause error) error {
+			if plus {
+				return cause
+			}
+			return &refusal{tag: args[0].value, command: args[1].upper(), cause: cause}
+		}
 		appendData := len(args) > 2 && args[1].upper() == "APPEND"
+		switch {
+		case plus && n > 4096 || literals >= 16 || staged != nil:
+			return nil, reject(ErrLimit)
+		case appendData && s.store == nil:
+			return nil, reject(ErrDenied)
+		case appendData && n > s.cfg.MaxBytes:
+			return nil, reject(errTooBig)
+		case !appendData && (n > 8192 || s.store == nil && n > 1024 || octets+int(n) > maxLine):
+			return nil, reject(ErrLimit)
+		}
+		literals++
 		if appendData {
-			if s.store == nil {
-				return nil, ErrDenied
-			}
-			if n > s.cfg.MaxBytes {
-				return nil, ErrLimit
-			}
 			staged, e = os.CreateTemp(s.cfg.TempDir, ".append-")
 			if e != nil {
 				return nil, e
 			}
 		} else {
-			if n > 8192 || s.store == nil && n > 1024 {
-				return nil, ErrLimit
-			}
 			octets += int(n)
-			if octets > maxLine {
-				return nil, ErrLimit
-			}
 		}
 		if !plus {
 			if e = s.write("+ Continue\r\n"); e != nil {

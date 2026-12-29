@@ -6,6 +6,26 @@ Configure `Server.TLSConfig` with a certificate or GetCertificate. Pass a raw TC
 
 Each successful login must return an independent Store. Resolve access for each operation. Use ErrRevoked to end a session immediately, including during IDLE. Never log credentials, wire commands or literal data. Set TempDir to private storage with a size limit. APPEND and client FETCH may spool temporary data there. MaxBytes defaults to 25 MiB, MaxEntries to 250000 per view and MaxConnections to 100 per listener. Tune the aggregate memory and disk budget before serving large folders.
 
+### Limits and shutdown
+
+The server advertises `APPENDLIMIT` with MaxBytes and reports the same
+value for `STATUS (APPENDLIMIT)`. A command that announces a larger
+message, or an oversized argument, in a synchronizing literal receives
+a tagged `NO [TOOBIG]` or `NO [LIMIT]` in place of the continuation, and
+the session goes on. Data sent with a non-synchronizing literal cannot be
+skipped, so that session ends with BYE.
+
+A connection has one minute for each command before login and three
+minutes for the login phase as a whole. An authenticated session may
+wait 31 minutes. An expired wait ends with `BYE Autologout`.
+
+When the Serve context is cancelled, a session waiting for a command
+receives `BYE Server shutting down` at once. A running command, IDLE
+included, sees its context cancelled and has five seconds to return
+before the connection closes. Serve retries a passing accept failure,
+such as descriptor exhaustion, with a short backoff. It returns only for
+cancellation or a permanent listener error.
+
 ## Text comparison
 
 Pass decoded UTF-8 to `UnicodeCasemap`, then compare the resulting keys as
@@ -78,6 +98,12 @@ only.
 
 Call `Dial(ctx, "mail.example.org:993", ClientOptions{})`, then Login, List and Select. Track UIDValidity alongside the highest completed UID. UIDs returns matches at or above a checkpoint. Fetch passes the literal to a synchronous callback. Consume or copy the reader during the call. Use a separate connection for concurrent work, including from IDLE callbacks. Close the connection on cancellation or a transport error. Install private CA roots with tls.Config.RootCAs.
 
+Fetch, StoreFlags, Copy and Expunge accept any number of UIDs. A
+selection too long for one command line is sent as several commands,
+each atomic only on its own. The first failure stops the sequence. A
+request that cannot be encoded returns ErrSyntax and leaves the
+connection usable.
+
 ## Search
 
 Use `UID SEARCH RETURN (COUNT ALL SAVE) UNSEEN` to request the
@@ -121,7 +147,7 @@ does not mark that message as seen. No binary APPEND is advertised.
 
 ## Scope
 
-The server supports IMAP4rev1, IMAP4rev2, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES, LIST-EXTENDED, LIST-STATUS, CHILDREN, STATUS=SIZE and SPECIAL-USE. It supports US-ASCII and UTF-8 searches. Recent is reported as zero in IMAP4rev1. The client uses IMAP4rev1 by default. Server-side STARTTLS and OAuth are outside the advertised profile. Use interoperable test fixtures and verify your target clients before rollout.
+The server supports IMAP4rev1, IMAP4rev2, ID, ENABLE, UTF8=ACCEPT, LITERAL-, NAMESPACE, UIDPLUS, MOVE, UNSELECT, IDLE, ESEARCH, SEARCHRES, LIST-EXTENDED, LIST-STATUS, CHILDREN, STATUS=SIZE, APPENDLIMIT and SPECIAL-USE. It supports US-ASCII and UTF-8 searches. Recent is reported as zero in IMAP4rev1. The client uses IMAP4rev1 by default. Server-side STARTTLS and OAuth are outside the advertised profile. Use interoperable test fixtures and verify your target clients before rollout.
 
 ## Optional header batches
 

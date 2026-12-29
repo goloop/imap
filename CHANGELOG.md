@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-29
+
+### Added
+- `APPENDLIMIT` capability and STATUS item with the configured message size limit.
+- Client `Fetch`, `StoreFlags`, `Copy` and `Expunge` split a long UID selection into several commands.
+
+### Changed
+- An oversized synchronizing literal is answered with a tagged `NO [TOOBIG]` or `NO [LIMIT]` and the session continues.
+- Shutdown sends `BYE Server shutting down` and gives a running command five seconds to finish.
+- The login phase is limited to three minutes in total.
+- Metadata FETCH rows, header reads and date searches allocate far less memory.
+
+### Fixed
+- `Serve` no longer stops for good after a passing accept failure.
+- An idle timeout now delivers `BYE Autologout` instead of closing without a reason.
+- BODYSTRUCTURE no longer sends eight-bit transfer encoding or language values to a session without UTF8=ACCEPT.
+- A client request that cannot be encoded no longer closes the connection.
+- Client `Fetch` accepts a message body sent as a quoted string.
+
 ## [1.0.0] - 2026-12-23
 
 First release.

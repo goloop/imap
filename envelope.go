@@ -22,6 +22,14 @@ func nstring(v string, unicode bool) string {
 	return quoted(v)
 }
 
+// word is nstring for a value that is never NIL.
+func word(v string, unicode bool) string {
+	if !unicode && !ascii(v) {
+		v = mime.QEncoding.Encode("utf-8", v)
+	}
+	return quoted(v)
+}
+
 func addresses(raw []string, unicode bool) string {
 	var result strings.Builder
 	for _, v := range raw {
@@ -92,7 +100,7 @@ func (p *body) structure(extended, unicode bool) string {
 	} else {
 		fields = append(fields, quoted(p.major), quoted(p.minor), parameters(p.params, unicode),
 			nstring(p.fields.Get("Content-ID"), unicode), nstring(p.fields.Get("Content-Description"), unicode),
-			quoted(p.cte), strconv.FormatInt(p.payload.size, 10))
+			word(p.cte, unicode), strconv.FormatInt(p.payload.size, 10))
 		if p.embedded != nil {
 			fields = append(fields, envelope(p.embedded.fields, unicode), p.embedded.structure(extended, unicode))
 		}
@@ -113,7 +121,7 @@ func (p *body) structure(extended, unicode bool) string {
 		if value := p.fields.Get("Content-Language"); value != "" {
 			var items []string
 			for _, v := range strings.Split(value, ",") {
-				items = append(items, quoted(strings.TrimSpace(v)))
+				items = append(items, word(strings.TrimSpace(v), unicode))
 			}
 			language = "(" + strings.Join(items, " ") + ")"
 		}

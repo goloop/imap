@@ -189,16 +189,27 @@ func parseFlags(list []token) (Flags, []string, error) {
 }
 
 func formatFlags(flags Flags, keywords []string) string {
-	var all []string
+	return string(appendFlags(nil, flags, keywords))
+}
+
+func appendFlags(dst []byte, flags Flags, keywords []string) []byte {
+	dst = append(dst, '(')
+	first := len(dst)
 	for i, name := range permanent {
 		if flags&(1<<i) != 0 {
-			all = append(all, name)
+			if len(dst) > first {
+				dst = append(dst, ' ')
+			}
+			dst = append(dst, name...)
 		}
 	}
 	for _, name := range keywords {
 		if validKeyword(name) {
-			all = append(all, name)
+			if len(dst) > first {
+				dst = append(dst, ' ')
+			}
+			dst = append(dst, name...)
 		}
 	}
-	return "(" + strings.Join(all, " ") + ")"
+	return append(dst, ')')
 }

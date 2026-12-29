@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/textproto"
 	"strings"
+	"sync"
 )
 
 // segment indexes the original wire representation. Fetching an attachment
@@ -42,9 +43,26 @@ type indexer struct {
 	count, bytes int
 }
 
+// Header and line scans run once per message or part. Their buffers are
+// far larger than a typical header, so share them between commands.
+var (
+	headerReaders = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 8192) }}
+	scanReaders   = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 32*1024) }}
+)
+
+func borrow(pool *sync.Pool, src io.Reader) (*bufio.Reader, func()) {
+	r := pool.Get().(*bufio.Reader)
+	r.Reset(src)
+	return r, func() {
+		r.Reset(nil)
+		pool.Put(r)
+	}
+}
+
 // readHeader returns the exact header including the separating blank line.
 func readHeader(b segment) ([]byte, textproto.MIMEHeader, error) {
-	r := bufio.NewReaderSize(b.reader(), 8192)
+	r, done := borrow(&headerReaders, b.reader())
+	defer done()
 	var bytesRead []byte
 	for {
 		part, err := r.ReadSlice('\n')
@@ -63,7 +81,8 @@ func readHeader(b segment) ([]byte, textproto.MIMEHeader, error) {
 			break
 		}
 	}
-	fields, err := textproto.NewReader(bufio.NewReader(bytes.NewReader(bytesRead))).ReadMIMEHeader()
+	r.Reset(bytes.NewReader(bytesRead))
+	fields, err := textproto.NewReader(r).ReadMIMEHeader()
 	if err != nil {
 		fields = make(textproto.MIMEHeader)
 	}
@@ -141,7 +160,8 @@ func (idx *indexer) parse(raw segment, depth int) (*body, error) {
 // scan bounds memory for an arbitrarily long body line. A multipart
 // boundary owns the CRLF before its first dash (RFC 2046 section 5.1.1).
 func (idx *indexer) scan(b segment, boundary []byte) (int64, []segment, error) {
-	r := bufio.NewReaderSize(b.reader(), 32*1024)
+	r, done := borrow(&scanReaders, b.reader())
+	defer done()
 	var lines, pos, previousBreak int64
 	start := int64(-1)
 	var parts []segment

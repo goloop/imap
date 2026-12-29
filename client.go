@@ -87,7 +87,7 @@ func Dial(ctx context.Context, addr string, opts ClientOptions) (*Client, error)
 	stop := c.deadline(ctx)
 	greeting, e := wireLine(c.r)
 	stop()
-	if e != nil || !strings.HasPrefix(strings.ToUpper(greeting), "* OK ") {
+	if e != nil || !folded(greeting, "* OK ") {
 		conn.Close()
 		return nil, ErrClosed
 	}
@@ -119,6 +119,58 @@ func (c *Client) deadline(ctx context.Context) func() {
 }
 
 func (c *Client) tag() string { c.next++; return fmt.Sprintf("G%06d", c.next) }
+
+// folded reports whether line starts with prefix, ignoring ASCII case,
+// without copying a long response.
+func folded(line, prefix string) bool {
+	return len(line) >= len(prefix) && strings.EqualFold(line[:len(prefix)], prefix)
+}
+
+// setLimit keeps one UID set well inside the command line every server
+// accepts. Longer selections are sent as several commands.
+const setLimit = 4000
+
+func sets(ids []uint32) []string {
+	var out []string
+	var b strings.Builder
+	for i := 0; i < len(ids); i++ {
+		j := i
+		for i+1 < len(ids) && ids[i+1] == ids[i]+1 {
+			i++
+		}
+		part := num(ids[j])
+		if j != i {
+			part += ":" + num(ids[i])
+		}
+		if b.Len() > 0 && b.Len()+1+len(part) > setLimit {
+			out = append(out, b.String())
+			b.Reset()
+		}
+		if b.Len() > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(part)
+	}
+	if b.Len() > 0 {
+		out = append(out, b.String())
+	}
+	return out
+}
+
+// each runs one command per UID set and stops at the first failure.
+func (c *Client) each(ctx context.Context, ids []uint32, prefix, suffix string, consume func(reply) error) error {
+	for _, id := range ids {
+		if id == 0 {
+			return ErrSyntax
+		}
+	}
+	for _, set := range sets(ids) {
+		if _, err := c.run(ctx, prefix+set+suffix, nil, consume); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func (c *Client) send(line string) error {
 	if len(line) > maxLine-2 || strings.ContainsAny(line, "\r\n\x00") {
@@ -192,14 +244,14 @@ func (c *Client) readReply(line string, consume func(reply) error) error {
 	if consume == nil {
 		return nil
 	}
-	if strings.HasPrefix(strings.ToUpper(line), "* ESEARCH") {
+	if folded(line, "* ESEARCH") {
 		fields, e := tokens(line, nil)
 		if e != nil {
 			return e
 		}
 		return consume(reply{line: line, args: fields})
 	}
-	if strings.HasPrefix(strings.ToUpper(line), "* SEARCH") {
+	if folded(line, "* SEARCH") {
 		return consume(reply{line: line})
 	}
 	first := line
@@ -267,6 +319,11 @@ func (c *Client) run(ctx context.Context, command string, send func() error, con
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	// Nothing has been written yet. A command that cannot be sent leaves
+	// the connection usable.
+	if len(command) > maxLine-16 || strings.ContainsAny(command, "\r\n\x00") {
+		return "", ErrSyntax
+	}
 	defer c.deadline(ctx)()
 	tag := c.tag()
 	if err := c.send(tag + " " + command); err != nil {
@@ -290,11 +347,11 @@ func (c *Client) run(ctx context.Context, command string, send func() error, con
 			send = nil
 			continue
 		}
-		if !strings.HasPrefix(line, "* ") || strings.HasPrefix(strings.ToUpper(line), "* BYE") {
+		if !strings.HasPrefix(line, "* ") || folded(line, "* BYE") {
 			c.Close()
 			return "", ErrClosed
 		}
-		if strings.HasPrefix(strings.ToUpper(line), "* OK ") || strings.HasPrefix(strings.ToUpper(line), "* NO ") {
+		if folded(line, "* OK ") || folded(line, "* NO ") {
 			if consume != nil {
 				e = consume(reply{line: line})
 			}
@@ -397,7 +454,7 @@ func (c *Client) Select(ctx context.Context, name string, readonly bool) (Mailbo
 			box.Messages = n
 			return e
 		}
-		if strings.HasPrefix(strings.ToUpper(r.line), "* OK [") {
+		if folded(r.line, "* OK [") {
 			info, e := response(r.line[2:])
 			if e != nil {
 				return e
@@ -444,7 +501,7 @@ func (c *Client) UIDs(ctx context.Context, first uint32) ([]uint32, error) {
 			ids = append(ids, result...)
 			return nil
 		}
-		if !strings.HasPrefix(strings.ToUpper(r.line), "* SEARCH") {
+		if !folded(r.line, "* SEARCH") {
 			return nil
 		}
 		seen = true
@@ -473,7 +530,8 @@ func (c *Client) UIDs(ctx context.Context, first uint32) ([]uint32, error) {
 }
 
 // Fetch delivers UID data one message at a time without setting Seen.
-// The reader becomes invalid when the callback returns.
+// The reader becomes invalid when the callback returns. A long selection
+// is requested in several commands.
 func (c *Client) Fetch(ctx context.Context, ids []uint32, consume func(Entry, io.Reader) error) error {
 	if len(ids) == 0 {
 		return nil
@@ -483,12 +541,9 @@ func (c *Client) Fetch(ctx context.Context, ids []uint32, consume func(Entry, io
 	}
 	wanted := make(map[uint32]bool, len(ids))
 	for _, uid := range ids {
-		if uid == 0 {
-			return ErrSyntax
-		}
 		wanted[uid] = true
 	}
-	_, e := c.run(ctx, "UID FETCH "+compact(ids)+" (UID INTERNALDATE FLAGS BODY.PEEK[])", nil, func(r reply) error {
+	return c.each(ctx, ids, "UID FETCH ", " (UID INTERNALDATE FLAGS BODY.PEEK[])", func(r reply) error {
 		if len(r.args) < 4 || r.args[2].upper() != "FETCH" {
 			return nil
 		}
@@ -497,7 +552,7 @@ func (c *Client) Fetch(ctx context.Context, ids []uint32, consume func(Entry, io
 			return ErrSyntax
 		}
 		var entry Entry
-		var raw *os.File
+		var raw io.Reader
 		for len(fields) > 1 {
 			attr := fields[0].upper()
 			fields = fields[1:]
@@ -524,7 +579,13 @@ func (c *Client) Fetch(ctx context.Context, ids []uint32, consume func(Entry, io
 			case "INTERNALDATE":
 				entry.Date, err = time.Parse("_2-Jan-2006 15:04:05 -0700", fields[0].value)
 			case "BODY[]", "RFC822":
-				raw, entry.Size = fields[0].file, fields[0].size
+				// A short message may arrive as a quoted string.
+				switch {
+				case fields[0].file != nil:
+					raw, entry.Size = fields[0].file, fields[0].size
+				case fields[0].kind == quote:
+					raw, entry.Size = strings.NewReader(fields[0].value), int64(len(fields[0].value))
+				}
 			default:
 				if fields[0].kind == left {
 					_, fields, err = group(fields)
@@ -548,7 +609,6 @@ func (c *Client) Fetch(ctx context.Context, ids []uint32, consume func(Entry, io
 		}
 		return nil
 	})
-	return e
 }
 
 // Append copies exactly Size octets. A zero return UID means the server did
@@ -582,17 +642,8 @@ func (c *Client) StoreFlags(ctx context.Context, ids []uint32, op Update) error 
 	if op.Mode > Remove {
 		return ErrSyntax
 	}
-	if len(ids) == 0 {
-		return nil
-	}
-	for _, id := range ids {
-		if id == 0 {
-			return ErrSyntax
-		}
-	}
 	mode := []string{"", "+", "-"}[op.Mode]
-	_, err := c.run(ctx, "UID STORE "+compact(ids)+" "+mode+"FLAGS.SILENT "+formatFlags(op.Flags, op.Keywords), nil, nil)
-	return err
+	return c.each(ctx, ids, "UID STORE ", " "+mode+"FLAGS.SILENT "+formatFlags(op.Flags, op.Keywords), nil)
 }
 
 // Idle delivers unsolicited responses until notify returns false, the client
@@ -673,7 +724,7 @@ func (c *Client) Idle(ctx context.Context, notify func(string) bool) error {
 			}
 			return ctx.Err()
 		}
-		if !strings.HasPrefix(v, "* ") || strings.HasPrefix(v, "* BYE") {
+		if !strings.HasPrefix(v, "* ") || folded(v, "* BYE") {
 			c.Close()
 			return ErrClosed
 		}
@@ -683,37 +734,20 @@ func (c *Client) Idle(ctx context.Context, notify func(string) bool) error {
 	}
 }
 
-// Copy copies or moves selected UIDs to a destination mailbox.
+// Copy copies or moves selected UIDs to a destination mailbox. A long
+// selection takes several commands, each atomic only on its own.
 func (c *Client) Copy(ctx context.Context, ids []uint32, dest string, move bool) error {
 	if !validName(dest) {
 		return ErrSyntax
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	for _, id := range ids {
-		if id == 0 {
-			return ErrSyntax
-		}
 	}
 	cmd := "UID COPY "
 	if move {
 		cmd = "UID MOVE "
 	}
-	_, err := c.run(ctx, cmd+compact(ids)+" "+c.path(dest), nil, nil)
-	return err
+	return c.each(ctx, ids, cmd, " "+c.path(dest), nil)
 }
 
 // Expunge removes only the requested UIDs still marked Deleted.
 func (c *Client) Expunge(ctx context.Context, ids []uint32) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	for _, id := range ids {
-		if id == 0 {
-			return ErrSyntax
-		}
-	}
-	_, err := c.run(ctx, "UID EXPUNGE "+compact(ids), nil, nil)
-	return err
+	return c.each(ctx, ids, "UID EXPUNGE ", "", nil)
 }

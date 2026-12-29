@@ -180,7 +180,10 @@ func (q *query) key(depth int) (predicate, error) {
 			return nil, ErrSyntax
 		}
 		return func(r *searchRecord) bool {
-			present := slices.ContainsFunc(r.entry.Keywords, func(k string) bool { return strings.EqualFold(value, k) })
+			present := false
+			for _, k := range r.entry.Keywords {
+				present = present || strings.EqualFold(value, k)
+			}
 			return present == (key == "KEYWORD")
 		}, nil
 	case "LARGER", "SMALLER":
@@ -201,7 +204,7 @@ func (q *query) key(depth int) (predicate, error) {
 		if e != nil || err != nil {
 			return nil, ErrSyntax
 		}
-		day := parsed.Format(time.DateOnly)
+		day := calendar(parsed)
 		return func(r *searchRecord) bool {
 			date := r.entry.Date
 			if strings.HasPrefix(key, "SENT") {
@@ -215,7 +218,7 @@ func (q *query) key(depth int) (predicate, error) {
 					return false
 				}
 			}
-			when := date.Format(time.DateOnly)
+			when := calendar(date)
 			switch strings.TrimPrefix(key, "SENT") {
 			case "ON":
 				return when == day
@@ -281,6 +284,12 @@ func (q *query) key(depth int) (predicate, error) {
 		}
 		return func(r *searchRecord) bool { return span.includes(r.sequence) }, nil
 	}
+}
+
+// calendar orders dates by their own calendar day, ignoring time and zone.
+func calendar(t time.Time) int {
+	y, m, d := t.Date()
+	return y*10000 + int(m)*100 + d
 }
 
 func containsText(part *body, needle string, header bool) bool {

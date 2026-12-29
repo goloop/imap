@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +37,8 @@ type Server struct {
 	TempDir        string
 	// DisableRev2 restricts the session to IMAP4rev1 and individual extensions.
 	DisableRev2 bool
+
+	preauth time.Duration // idle limit before login
 }
 
 func (srv Server) defaults() (Server, error) {
@@ -59,10 +62,15 @@ func (srv Server) defaults() (Server, error) {
 	if srv.CommandTimeout <= 0 {
 		srv.CommandTimeout = 4 * time.Minute
 	}
+	if srv.preauth <= 0 {
+		srv.preauth = time.Minute
+	}
 	return srv, nil
 }
 
 // Serve owns ln. Cancellation shuts down the listener and existing sessions.
+// A waiting session receives BYE at once. A running command has five seconds
+// to observe its cancelled context. A passing accept failure is retried.
 func (srv Server) Serve(ctx context.Context, ln net.Listener) error {
 	cfg, err := srv.defaults()
 	if err != nil {
@@ -75,14 +83,26 @@ func (srv Server) Serve(ctx context.Context, ln net.Listener) error {
 	defer wg.Wait()
 	defer cancel()
 	active := make(chan struct{}, cfg.MaxConnections)
+	var delay time.Duration
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
-			return err
+			if !temporary(err) {
+				return err
+			}
+			// Descriptor or buffer exhaustion passes. Do not end the service.
+			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(delay):
+			}
+			continue
 		}
+		delay = 0
 		select {
 		case active <- struct{}{}:
 			wg.Add(1)
@@ -106,6 +126,76 @@ func (srv Server) ServeConn(ctx context.Context, conn net.Conn) error {
 	return cfg.serve(ctx, conn)
 }
 
+func temporary(err error) bool {
+	var t interface {
+		Temporary() bool
+		Timeout() bool
+	}
+	return errors.As(err, &t) && t.Temporary() && !t.Timeout()
+}
+
+// gate coordinates shutdown with one session. Only a session waiting for
+// a command can take an unsolicited BYE from another goroutine. Every
+// other write belongs to the session itself.
+type gate struct {
+	mu      sync.Mutex
+	conn    net.Conn
+	down    bool
+	waiting bool
+	done    chan struct{}
+}
+
+func (g *gate) enter() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.waiting = !g.down
+	return g.waiting
+}
+
+func (g *gate) leave() {
+	g.mu.Lock()
+	g.waiting = false
+	g.mu.Unlock()
+}
+
+func (g *gate) ready(conn net.Conn) {
+	g.mu.Lock()
+	g.conn = conn
+	g.mu.Unlock()
+}
+
+func (g *gate) shut(raw net.Conn) {
+	g.mu.Lock()
+	g.down = true
+	conn, waiting := g.conn, g.waiting
+	if waiting {
+		_ = conn.SetWriteDeadline(time.Now().Add(farewell))
+		_, _ = io.WriteString(conn, "* BYE Server shutting down\r\n")
+	}
+	g.mu.Unlock()
+	if conn != nil && !waiting {
+		t := time.NewTimer(farewell)
+		select {
+		case <-g.done:
+		case <-t.C:
+		}
+		t.Stop()
+	}
+	_ = raw.Close()
+}
+
+const farewell = 5 * time.Second
+
+// refusal answers a command whose synchronizing literal was not accepted.
+// The peer has sent nothing after the announcement, so the session goes on.
+type refusal struct {
+	tag, command string
+	cause        error
+}
+
+func (r *refusal) Error() string { return r.cause.Error() }
+func (r *refusal) Unwrap() error { return r.cause }
+
 type session struct {
 	cfg                Server
 	conn               net.Conn
@@ -124,11 +214,14 @@ type session struct {
 	code               string
 	tag                string
 	saved              []uint32 // sorted UIDs from the last SEARCH RETURN (SAVE)
+	scratch            []byte   // reused for one FETCH response row
 }
 
 func (srv Server) serve(ctx context.Context, c net.Conn) error {
 	defer c.Close()
-	defer context.AfterFunc(ctx, func() { c.Close() })()
+	g := &gate{done: make(chan struct{})}
+	defer close(g.done)
+	defer context.AfterFunc(ctx, func() { g.shut(c) })()
 	if err := c.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
 		return err
 	}
@@ -156,21 +249,49 @@ func (srv Server) serve(ctx context.Context, c net.Conn) error {
 	if err := s.flush(); err != nil {
 		return err
 	}
+	g.ready(conn)
+	// An anonymous peer cannot hold a connection slot with a trickle of
+	// commands. The whole login phase is bounded as well as each wait.
+	login := time.Now().Add(3 * srv.preauth)
 	for {
-		timeout := 31 * time.Minute
+		until := time.Now().Add(31 * time.Minute)
 		if s.store == nil {
-			timeout = time.Minute
+			until = time.Now().Add(srv.preauth)
+			if until.After(login) {
+				until = login
+			}
 		}
-		if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+		if err := conn.SetDeadline(until); err != nil {
 			return err
 		}
+		if !g.enter() {
+			s.bye("Server shutting down")
+			return nil
+		}
 		args, err := s.readCommand()
+		g.leave()
 		if err != nil {
 			if errors.Is(err, io.EOF) || ctx.Err() != nil {
 				return nil
 			}
-			s.line("* BYE Invalid, incomplete or oversized request")
-			s.flush()
+			var no *refusal
+			if errors.As(err, &no) {
+				srv.observe(no.command, nil, no.cause, time.Now())
+				if err = s.line("%s %s", no.tag, failure(no.cause)); err != nil {
+					return err
+				}
+				if err = s.flush(); err != nil {
+					return err
+				}
+				continue
+			}
+			// The expired deadline covers writes too. Renew it for the reason.
+			var slow net.Error
+			if errors.As(err, &slow) && slow.Timeout() {
+				s.bye("Autologout; idle for too long")
+				return err
+			}
+			s.bye("Invalid, incomplete or oversized request")
 			return err
 		}
 		if len(args) < 2 || args[0].kind != atom || !validTag(args[0].value) || args[1].kind != atom {
@@ -218,38 +339,16 @@ func (srv Server) serve(ctx context.Context, c net.Conn) error {
 		}
 		srv.observe(cmd, args[2:], err, start)
 		release(args)
+		if ctx.Err() != nil {
+			s.bye("Server shutting down")
+			return nil
+		}
 		if errors.Is(err, ErrClosed) || errors.Is(err, ErrRevoked) {
-			s.line("* BYE Session closed")
-			s.flush()
+			s.bye("Session closed")
 			return err
 		}
 		if err != nil {
-			response := "NO [SERVERBUG] Request failed"
-			switch {
-			case errors.Is(err, ErrSyntax):
-				response = "BAD Invalid command arguments"
-			case errors.Is(err, ErrDenied):
-				response = "NO [NOPERM] Permission denied"
-			case errors.Is(err, ErrMissing):
-				response = "NO [NONEXISTENT] Mailbox or message not found"
-			case errors.Is(err, ErrConflict):
-				response = "NO [ALREADYEXISTS] Name or state conflict"
-			case errors.Is(err, ErrQuota):
-				response = "NO [OVERQUOTA] Quota exceeded"
-			case errors.Is(err, ErrMessage):
-				response = "NO Invalid message"
-			case errors.Is(err, ErrLimit):
-				response = "NO [LIMIT] Request too large"
-			case errors.Is(err, errAuth):
-				response = "NO [AUTHENTICATIONFAILED] Login rejected"
-			case errors.Is(err, errCTE):
-				response = "NO [UNKNOWN-CTE] Unsupported transfer encoding"
-			case errors.Is(err, errCharset):
-				response = "NO [BADCHARSET (US-ASCII UTF-8)] Unsupported character set"
-			case errors.Is(err, errCreate):
-				response = "NO [TRYCREATE] Destination does not exist"
-			}
-			if e := s.line("%s %s", tag, response); e != nil {
+			if e := s.line("%s %s", tag, failure(err)); e != nil {
 				return e
 			}
 		} else {
@@ -261,6 +360,45 @@ func (srv Server) serve(ctx context.Context, c net.Conn) error {
 			return err
 		}
 	}
+}
+
+// failure maps an error to a tagged response without storage details.
+func failure(err error) string {
+	switch {
+	case errors.Is(err, ErrSyntax):
+		return "BAD Invalid command arguments"
+	case errors.Is(err, ErrDenied):
+		return "NO [NOPERM] Permission denied"
+	case errors.Is(err, ErrMissing):
+		return "NO [NONEXISTENT] Mailbox or message not found"
+	case errors.Is(err, ErrConflict):
+		return "NO [ALREADYEXISTS] Name or state conflict"
+	case errors.Is(err, ErrQuota):
+		return "NO [OVERQUOTA] Quota exceeded"
+	case errors.Is(err, ErrMessage):
+		return "NO Invalid message"
+	case errors.Is(err, errTooBig):
+		return "NO [TOOBIG] Message exceeds the size limit"
+	case errors.Is(err, ErrLimit):
+		return "NO [LIMIT] Request too large"
+	case errors.Is(err, errAuth):
+		return "NO [AUTHENTICATIONFAILED] Login rejected"
+	case errors.Is(err, errCTE):
+		return "NO [UNKNOWN-CTE] Unsupported transfer encoding"
+	case errors.Is(err, errCharset):
+		return "NO [BADCHARSET (US-ASCII UTF-8)] Unsupported character set"
+	case errors.Is(err, errCreate):
+		return "NO [TRYCREATE] Destination does not exist"
+	}
+	return "NO [SERVERBUG] Request failed"
+}
+
+// bye announces the end of the session. A read deadline that has already
+// passed must not also silence the explanation.
+func (s *session) bye(text string) {
+	_ = s.conn.SetWriteDeadline(time.Now().Add(farewell))
+	_ = s.line("* BYE %s", text)
+	_ = s.flush()
 }
 
 func (s *session) write(v string) error { _, err := s.w.WriteString(v); return err }
@@ -275,11 +413,12 @@ var (
 	errCTE     = errors.New("imap: unsupported transfer encoding")
 	errCharset = errors.New("imap: unsupported charset")
 	errCreate  = errors.New("imap: missing destination")
+	errTooBig  = fmt.Errorf("%w: message size", ErrLimit)
 )
 
 func (s *session) capabilities() string {
 	caps := "IMAP4rev1 ID ENABLE UTF8=ACCEPT LITERAL- NAMESPACE UIDPLUS MOVE UNSELECT IDLE SPECIAL-USE ESEARCH SEARCHRES CHILDREN LIST-EXTENDED LIST-STATUS STATUS=SIZE"
-	caps += " I18NLEVEL=1 PARTIAL"
+	caps += " I18NLEVEL=1 PARTIAL APPENDLIMIT=" + strconv.FormatInt(s.cfg.MaxBytes, 10)
 	if _, ok := s.store.(ModSeqStore); ok {
 		caps += " CONDSTORE"
 		if _, ok := s.store.(ResyncStore); ok {

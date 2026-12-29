@@ -3,7 +3,6 @@ package imap
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"strconv"
 	"strings"
@@ -338,14 +337,43 @@ func (s *session) fetchOne(ctx context.Context, seq int, m *Entry, fields []attr
 			fields = append(fields, attribute{label: "FLAGS"})
 		}
 	}
-	if _, err := fmt.Fprintf(s.w, "* %d FETCH (", seq); err != nil {
-		return ErrClosed
-	}
+	// Metadata rows dominate a mailbox synchronization. Format them in
+	// one reused buffer instead of allocating per attribute.
+	out := append(s.scratch[:0], "* "...)
+	out = strconv.AppendInt(out, int64(seq), 10)
+	out = append(out, " FETCH ("...)
 	for i, a := range fields {
 		if i != 0 {
-			_ = s.w.WriteByte(' ')
+			out = append(out, ' ')
 		}
-		if s.write(a.label+" ") != nil {
+		out = append(out, a.label...)
+		out = append(out, ' ')
+		if !a.literal {
+			switch a.label {
+			case "FLAGS":
+				out = appendFlags(out, m.Flags, m.Keywords)
+				continue
+			case "UID":
+				out = strconv.AppendUint(out, uint64(m.UID), 10)
+				continue
+			case "MODSEQ":
+				out = append(out, '(')
+				out = strconv.AppendInt(out, m.ModSeq, 10)
+				out = append(out, ')')
+				continue
+			case "INTERNALDATE":
+				out = append(out, '"')
+				out = m.Date.AppendFormat(out, "02-Jan-2006 15:04:05 -0700")
+				out = append(out, '"')
+				continue
+			case "RFC822.SIZE":
+				out = strconv.AppendInt(out, m.Size, 10)
+				continue
+			}
+		}
+		_, err := s.w.Write(out)
+		out = out[:0]
+		if err != nil {
 			return ErrClosed
 		}
 		if a.literal {
@@ -393,20 +421,10 @@ func (s *session) fetchOne(ctx context.Context, seq int, m *Entry, fields []attr
 		}
 		var value string
 		switch a.label {
-		case "FLAGS":
-			value = formatFlags(m.Flags, m.Keywords)
-		case "UID":
-			value = num(m.UID)
-		case "MODSEQ":
-			value = "(" + strconv.FormatInt(m.ModSeq, 10) + ")"
-		case "INTERNALDATE":
-			value = quoted(m.Date.Format("02-Jan-2006 15:04:05 -0700"))
 		case "ENVELOPE":
 			value = envelope(root.fields, s.utf8)
 		case "BODYSTRUCTURE", "BODY":
 			value = root.structure(a.label == "BODYSTRUCTURE", s.utf8)
-		case "RFC822.SIZE":
-			value = fmt.Sprint(m.Size)
 		default:
 			return ErrClosed
 		}
@@ -414,5 +432,8 @@ func (s *session) fetchOne(ctx context.Context, seq int, m *Entry, fields []attr
 			return ErrClosed
 		}
 	}
-	return s.write(")\r\n")
+	out = append(out, ")\r\n"...)
+	_, err := s.w.Write(out)
+	s.scratch = out[:0]
+	return err
 }
