@@ -131,6 +131,7 @@ func folded(line, prefix string) bool {
 const setLimit = 4000
 
 func sets(ids []uint32) []string {
+	ids = distinct(ids)
 	var out []string
 	var b strings.Builder
 	for i := 0; i < len(ids); i++ {
@@ -153,6 +154,32 @@ func sets(ids []uint32) []string {
 	}
 	if b.Len() > 0 {
 		out = append(out, b.String())
+	}
+	return out
+}
+
+// distinct drops repeated UIDs and keeps the first of each. A server treats
+// every command on its own, so a UID repeated across two of them would be
+// copied or reported twice. Ascending input, the usual case, is returned as
+// it is; the caller's slice is never changed.
+func distinct(ids []uint32) []uint32 {
+	rising := true
+	for i := 1; i < len(ids); i++ {
+		if ids[i] <= ids[i-1] {
+			rising = false
+			break
+		}
+	}
+	if rising {
+		return ids
+	}
+	seen := make(map[uint32]struct{}, len(ids))
+	out := make([]uint32, 0, len(ids))
+	for _, id := range ids {
+		if _, ok := seen[id]; !ok {
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
 	}
 	return out
 }

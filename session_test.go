@@ -468,3 +468,53 @@ func TestLegacyStructure(t *testing.T) {
 	p.want("SELECT INBOX", "z0 OK")
 	p.want("FETCH 1 BODYSTRUCTURE", "\"\xd1\x97\"")
 }
+
+// A UID repeated far apart in a long selection is still acted on once.
+func TestLongSelectionWithRepeats(t *testing.T) {
+	if got := sets([]uint32{4, 4, 2, 3, 2, 4}); len(got) != 1 || got[0] != "4,2:3" {
+		t.Fatal(got)
+	}
+	addr, opts, _ := serveTest(t)
+	ctx := t.Context()
+	c, e := Dial(ctx, addr, opts)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer c.Close()
+	if e = c.Login(ctx, "user", "pass"); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = c.Append(ctx, "INBOX", Delivery{Body: strings.NewReader(plain), Size: int64(len(plain))}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = c.Select(ctx, "INBOX", false); e != nil {
+		t.Fatal(e)
+	}
+	ids := []uint32{1}
+	for i := uint32(3); i < 2600; i += 2 {
+		ids = append(ids, i)
+	}
+	ids = append(ids, 1)
+	if len(sets(ids)) < 2 {
+		t.Fatal("the selection fits one command")
+	}
+	if e = c.Copy(ctx, ids, "Accounts/team/Archive", false); e != nil {
+		t.Fatal(e)
+	}
+	var got []uint32
+	if e = c.Fetch(ctx, ids, func(m Entry, _ io.Reader) error { got = append(got, m.UID); return nil }); e != nil || len(got) != 1 {
+		t.Fatal(got, e)
+	}
+	if e = c.Noop(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if ids[len(ids)-1] != 1 || len(ids) != 1301 {
+		t.Fatal("the selection was changed")
+	}
+	if _, e = c.Select(ctx, "Accounts/team/Archive", false); e != nil {
+		t.Fatal(e)
+	}
+	if copied, err := c.UIDs(ctx, 1); err != nil || len(copied) != 1 {
+		t.Fatal(copied, err)
+	}
+}
