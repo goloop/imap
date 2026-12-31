@@ -84,9 +84,38 @@ func readHeader(b segment) ([]byte, textproto.MIMEHeader, error) {
 	r.Reset(bytes.NewReader(bytesRead))
 	fields, err := textproto.NewReader(r).ReadMIMEHeader()
 	if err != nil {
-		fields = make(textproto.MIMEHeader)
+		r.Reset(bytes.NewReader(wellFormed(bytesRead)))
+		fields, err = textproto.NewReader(r).ReadMIMEHeader()
+		if err != nil {
+			fields = make(textproto.MIMEHeader)
+		}
 	}
 	return bytesRead, fields, nil
+}
+
+// wellFormed keeps the fields of a damaged header that can be read: a line
+// that is not a field, with the lines that continue it, is left out, and the
+// blank line at the end is added when it is missing. One bad line must not
+// hide the sender, the subject and the structure of a message.
+func wellFormed(header []byte) []byte {
+	out := make([]byte, 0, len(header)+4)
+	keep := false
+	for line := range bytes.SplitAfterSeq(header, []byte("\n")) {
+		line = bytes.TrimRight(line, "\r\n")
+		if len(line) == 0 {
+			break
+		}
+		if line[0] != ' ' && line[0] != '\t' {
+			name, value, ok := bytes.Cut(line, []byte(":"))
+			name = bytes.TrimRight(name, " \t")
+			keep = ok && validKeyword(string(name))
+			line = append(append(append([]byte{}, name...), ':'), value...)
+		}
+		if keep {
+			out = append(append(out, line...), "\r\n"...)
+		}
+	}
+	return append(out, "\r\n"...)
 }
 
 func (idx *indexer) parse(raw segment, depth int) (*body, error) {
