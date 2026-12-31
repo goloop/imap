@@ -32,7 +32,8 @@ A Store may also return ErrUnavailable from its methods.
 
 ### Limits and shutdown
 
-The server advertises `APPENDLIMIT` with MaxBytes and reports the same
+The server advertises `APPENDLIMIT` with MaxAppend, which
+defaults to MaxBytes, and reports the same
 value for `STATUS (APPENDLIMIT)`. A command that announces a larger
 message, or an oversized argument, in a synchronizing literal receives
 a tagged `NO [TOOBIG]` or `NO [LIMIT]` in place of the continuation, and

@@ -311,6 +311,18 @@ func TestAutologout(t *testing.T) {
 	user.want("NOOP", "z0 OK")
 }
 
+// A smaller limit for new mail must not hide larger messages stored before.
+func TestAppendLimit(t *testing.T) {
+	for _, tc := range []struct{ bytes, limit, want int64 }{{4000, 1000, 1000}, {1000, 0, 1000}, {1000, 4000, 1000}} {
+		dial, _ := start(t, func(srv *Server) { srv.MaxBytes, srv.MaxAppend = tc.bytes, tc.limit }, nil)
+		p := dial()
+		p.want("LOGIN user pass", "z0 OK", fmt.Sprintf("APPENDLIMIT=%d", tc.want))
+		p.want("STATUS INBOX (APPENDLIMIT)", fmt.Sprintf("(APPENDLIMIT %d)", tc.want))
+		p.want(fmt.Sprintf("APPEND INBOX {%d}", tc.want+1), "z0 NO [TOOBIG]")
+		p.want("NOOP", "z0 OK")
+	}
+}
+
 func TestLiteralRefusal(t *testing.T) {
 	var mu sync.Mutex
 	var seen []string

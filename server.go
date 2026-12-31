@@ -24,9 +24,14 @@ type Server struct {
 	// ErrDisabled for a verified user who may not log in. Any other error
 	// is reported to the peer as a temporary failure, without its text.
 	// A nil Store without an error also means wrong credentials.
-	Authenticate   func(context.Context, net.Addr, string, string) (Store, error)
-	Connect        func(context.Context, net.Addr) error
-	MaxBytes       int64
+	Authenticate func(context.Context, net.Addr, string, string) (Store, error)
+	Connect      func(context.Context, net.Addr) error
+	// MaxBytes limits a stored message that clients may read.
+	MaxBytes int64
+	// MaxAppend limits a new message sent with APPEND and is advertised as
+	// APPENDLIMIT. Zero means MaxBytes, and a larger value is reduced to it.
+	// Set it when older messages may exceed the size accepted today.
+	MaxAppend      int64
 	MaxConnections int
 	MaxEntries     int
 	// Observe receives a fixed command name, status and processing time.
@@ -54,6 +59,9 @@ func (srv Server) defaults() (Server, error) {
 	srv.TLSConfig.MinVersion = max(srv.TLSConfig.MinVersion, tls.VersionTLS12)
 	if srv.MaxBytes <= 0 {
 		srv.MaxBytes = 25 << 20
+	}
+	if srv.MaxAppend <= 0 || srv.MaxAppend > srv.MaxBytes {
+		srv.MaxAppend = srv.MaxBytes
 	}
 	if srv.MaxConnections <= 0 {
 		srv.MaxConnections = 100
@@ -432,7 +440,7 @@ var (
 
 func (s *session) capabilities() string {
 	caps := "IMAP4rev1 ID ENABLE UTF8=ACCEPT LITERAL- NAMESPACE UIDPLUS MOVE UNSELECT IDLE SPECIAL-USE ESEARCH SEARCHRES CHILDREN LIST-EXTENDED LIST-STATUS STATUS=SIZE"
-	caps += " I18NLEVEL=1 PARTIAL APPENDLIMIT=" + strconv.FormatInt(s.cfg.MaxBytes, 10)
+	caps += " I18NLEVEL=1 PARTIAL APPENDLIMIT=" + strconv.FormatInt(s.cfg.MaxAppend, 10)
 	if _, ok := s.store.(ModSeqStore); ok {
 		caps += " CONDSTORE"
 		if _, ok := s.store.(ResyncStore); ok {

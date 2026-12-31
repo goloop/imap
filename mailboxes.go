@@ -126,7 +126,7 @@ func (s *session) statusValues(box Mailbox, args []token) (string, error) {
 		case "SIZE":
 			n = box.Size
 		case "APPENDLIMIT":
-			n = s.cfg.MaxBytes
+			n = s.cfg.MaxAppend
 		default:
 			return "", ErrSyntax
 		}

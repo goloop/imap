@@ -222,7 +222,7 @@ func (s *session) readCommand() (args []token, err error) {
 			return nil, reject(ErrLimit)
 		case appendData && s.store == nil:
 			return nil, reject(ErrDenied)
-		case appendData && n > s.cfg.MaxBytes:
+		case appendData && n > s.cfg.MaxAppend:
 			return nil, reject(errTooBig)
 		case !appendData && (n > 8192 || s.store == nil && n > 1024 || octets+int(n) > maxLine):
 			return nil, reject(ErrLimit)

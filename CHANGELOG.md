@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `ErrUnavailable`, `ErrExpired` and `ErrDisabled` for `Server.Authenticate`, answered with `UNAVAILABLE`, `EXPIRED` and `CONTACTADMIN`.
+- `Server.MaxAppend` limits new messages apart from `MaxBytes`, so that a lowered limit does not hide larger messages stored before.
 
 ### Changed
 - Return `ErrDenied` from `Server.Authenticate` for wrong credentials. An error the package does not know is now a temporary failure, not a wrong password.
