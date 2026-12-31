@@ -21,6 +21,13 @@ var (
 	ErrLimit       = errors.New("imap: request limit exceeded")
 	ErrMessage     = errors.New("imap: invalid message")
 	ErrClosed      = errors.New("imap: connection closed")
+	// ErrUnavailable reports a passing failure of the backend.
+	ErrUnavailable = errors.New("imap: temporarily unavailable")
+	// ErrExpired and ErrDisabled refuse a login with valid credentials.
+	// Return them only after the password has been verified, otherwise
+	// they reveal which accounts exist.
+	ErrExpired  = errors.New("imap: credentials expired")
+	ErrDisabled = errors.New("imap: account disabled")
 )
 
 // Flags are persistent system flags. Recent is never client-settable.

@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `ErrUnavailable`, `ErrExpired` and `ErrDisabled` for `Server.Authenticate`, answered with `UNAVAILABLE`, `EXPIRED` and `CONTACTADMIN`.
+
+### Changed
+- Return `ErrDenied` from `Server.Authenticate` for wrong credentials. An error the package does not know is now a temporary failure, not a wrong password.
+
+### Fixed
+- A storage failure during login is answered with `NO [UNAVAILABLE]`, and `ErrLimit` with `NO [LIMIT]`. Both used to look like a wrong password.
+
 ## [1.1.2] - 2026-12-31
 
 One damaged line in a message header, or a missing blank line after it, no longer hides every field. ENVELOPE, BODYSTRUCTURE, SEARCH, SORT and THREAD use the fields that can be read; the header itself is still returned unchanged.

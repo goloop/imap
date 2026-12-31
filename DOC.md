@@ -6,6 +6,30 @@ Configure `Server.TLSConfig` with a certificate or GetCertificate. Pass a raw TC
 
 Each successful login must return an independent Store. Resolve access for each operation. Use ErrRevoked to end a session immediately, including during IDLE. Never log credentials, wire commands or literal data. Set TempDir to private storage with a size limit. APPEND and client FETCH may spool temporary data there. MaxBytes defaults to 25 MiB, MaxEntries to 250000 per view and MaxConnections to 100 per listener. Tune the aggregate memory and disk budget before serving large folders.
 
+### Login errors
+
+The error returned by Authenticate selects the reply. Its text is never
+sent to the peer.
+
+| Authenticate returns | Reply | Meaning |
+|---|---|---|
+| `ErrDenied`, or a nil Store without an error | `NO [AUTHENTICATIONFAILED]` | wrong user name or password |
+| `ErrLimit` | `NO [LIMIT]` | too many attempts |
+| `ErrExpired` | `NO [EXPIRED]` | the password was correct but has expired |
+| `ErrDisabled` | `NO [CONTACTADMIN]` | the password was correct but the account is disabled |
+| `ErrUnavailable` or any other error | `NO [UNAVAILABLE]` | storage failure, timeout; try again later |
+
+Wrapped errors are recognized. Translate a "no such user" result of the
+storage to ErrDenied. Return ErrExpired and ErrDisabled only after the
+password has been verified, otherwise they reveal which accounts exist.
+Log the cause of a storage failure in the callback: Observe reports only
+NO. Every refusal counts toward the limit of five per connection. The fifth
+one closes it with BYE.
+
+A client finds the same code in `ResponseError.Code`. Ask for a new password
+on AUTHENTICATIONFAILED or EXPIRED, and retry later on UNAVAILABLE.
+A Store may also return ErrUnavailable from its methods.
+
 ### Limits and shutdown
 
 The server advertises `APPENDLIMIT` with MaxBytes and reports the same

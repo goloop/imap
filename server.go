@@ -15,10 +15,15 @@ import (
 	"time"
 )
 
-// Server listens for IMAP over implicit TLS. Authenticate returns a new
-// session-specific Store. No command or password is logged by this package.
+// Server listens for IMAP over implicit TLS. No command or password is
+// logged by this package.
 type Server struct {
-	TLSConfig      *tls.Config
+	TLSConfig *tls.Config
+	// Authenticate returns a new session-specific Store. Return ErrDenied
+	// for wrong credentials, ErrLimit for too many attempts, ErrExpired or
+	// ErrDisabled for a verified user who may not log in. Any other error
+	// is reported to the peer as a temporary failure, without its text.
+	// A nil Store without an error also means wrong credentials.
 	Authenticate   func(context.Context, net.Addr, string, string) (Store, error)
 	Connect        func(context.Context, net.Addr) error
 	MaxBytes       int64
@@ -383,6 +388,14 @@ func failure(err error) string {
 		return "NO [LIMIT] Request too large"
 	case errors.Is(err, errAuth):
 		return "NO [AUTHENTICATIONFAILED] Login rejected"
+	case errors.Is(err, errAttempts):
+		return "NO [LIMIT] Too many login attempts"
+	case errors.Is(err, ErrUnavailable):
+		return "NO [UNAVAILABLE] Temporary failure, try again later"
+	case errors.Is(err, ErrExpired):
+		return "NO [EXPIRED] Credentials have expired"
+	case errors.Is(err, ErrDisabled):
+		return "NO [CONTACTADMIN] Account is disabled"
 	case errors.Is(err, errCTE):
 		return "NO [UNKNOWN-CTE] Unsupported transfer encoding"
 	case errors.Is(err, errCharset):
@@ -409,11 +422,12 @@ func (s *session) line(f string, args ...any) error {
 func (s *session) flush() error { return s.w.Flush() }
 
 var (
-	errAuth    = errors.New("imap: login failed")
-	errCTE     = errors.New("imap: unsupported transfer encoding")
-	errCharset = errors.New("imap: unsupported charset")
-	errCreate  = errors.New("imap: missing destination")
-	errTooBig  = fmt.Errorf("%w: message size", ErrLimit)
+	errAuth     = errors.New("imap: login failed")
+	errAttempts = errors.New("imap: too many login attempts")
+	errCTE      = errors.New("imap: unsupported transfer encoding")
+	errCharset  = errors.New("imap: unsupported charset")
+	errCreate   = errors.New("imap: missing destination")
+	errTooBig   = fmt.Errorf("%w: message size", ErrLimit)
 )
 
 func (s *session) capabilities() string {
@@ -489,11 +503,32 @@ func (s *session) login(ctx context.Context, cmd string, args []token) error {
 	store, err := s.cfg.Authenticate(ctx, s.conn.RemoteAddr(), user, pwd)
 	if err != nil || store == nil {
 		s.failures++
-		return errAuth
+		return refused(err)
 	}
 	s.store = store
 	s.code = "[CAPABILITY " + s.capabilities() + "] "
 	return nil
+}
+
+// refused classifies an error from Authenticate. An unknown error is a
+// failure of the backend and must not make the peer discard its password.
+// It never ends the session, whatever it wraps.
+func refused(err error) error {
+	switch {
+	case err == nil:
+		return errAuth
+	case errors.Is(err, ErrUnavailable):
+		return ErrUnavailable
+	case errors.Is(err, ErrExpired):
+		return ErrExpired
+	case errors.Is(err, ErrDisabled):
+		return ErrDisabled
+	case errors.Is(err, ErrLimit):
+		return errAttempts
+	case errors.Is(err, ErrDenied):
+		return errAuth
+	}
+	return ErrUnavailable
 }
 
 // Map untrusted input to a small command vocabulary before passing it
